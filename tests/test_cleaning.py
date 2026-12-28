@@ -4,24 +4,29 @@ from __future__ import annotations
 
 import itertools
 from collections.abc import Callable
-from datetime import time
+from datetime import date, time
 
 import duckdb
 import pytest
 
 from flight_check import cleaning
-from flight_check.config import CAVEATS, STRUCTURAL_BREAKS, Month, month_range
+from flight_check.config import (
+    AIRCRAFT_CHAIN_EXCLUSIONS,
+    CAVEATS,
+    STRUCTURAL_BREAKS,
+    Month,
+    month_range,
+)
 
 SPEC_LEAKAGE = {
     "DepTime", "DepDelay", "ArrTime", "ArrDelay", "ArrDel15", "ActualElapsedTime", "AirTime",
     "TaxiOut", "TaxiIn", "CarrierDelay", "WeatherDelay", "NASDelay", "SecurityDelay",
-    "LateAircraftDelay", "Cancelled", "CancellationCode", "Diverted",
+    "LateAircraftDelay", "Cancelled", "CancellationCode", "Diverted", "Tail_Number",
 }  # fmt: skip
 
-# flights columns known before departure. Tail_Number is the aircraft actually used, and may be
-# blank for cancelled flights, so check it before using it as a model feature.
+# flights columns known before departure.
 PRE_DEPARTURE = {
-    "year_month", "flight_date", "marketing_airline", "operating_airline", "tail_number",
+    "year_month", "flight_date", "marketing_airline", "operating_airline",
     "origin_airport_id", "origin", "dest_airport_id", "dest", "crs_dep_minute",
     "crs_dep_next_day", "dep_time_blk", "crs_arr_minute", "crs_arr_next_day",
     "crs_elapsed_time", "distance", "dep_window", "season",
@@ -189,6 +194,69 @@ def test_outcome_rules_match_sql(con: duckdb.DuckDBPyConnection) -> None:
         ), (value, late, cancelled, diverted)
 
 
+@pytest.mark.parametrize(
+    ("causes", "missing_if_late"),
+    [
+        ((None, None, None, None, None), True),
+        ((0, 0, 0, 0, 0), True),  # e.g. ArrDelay = 332 with every cause reported as 0.00
+        ((None, 0, None, 0, None), True),
+        ((0, 0, 332, 0, 0), False),
+        ((None, None, 15, None, None), False),
+    ],
+)
+def test_causes_missing_matches_sql(
+    con: duckdb.DuckDBPyConnection, causes: tuple[int | None, ...], missing_if_late: bool
+) -> None:
+    assert cleaning.causes_missing(causes, True, False, False) is missing_if_late
+    for outcome in itertools.product((None, False, True), (False, True), (False, True)):
+        expected = cleaning.causes_missing(causes, *outcome)
+        assert not expected or outcome == (True, False, False)
+        rows = con.execute(
+            """SELECT causes_missing_of(?::INTEGER, ?::INTEGER, ?::INTEGER, ?::INTEGER,
+                ?::INTEGER, ?::BOOLEAN, ?::BOOLEAN, ?::BOOLEAN)""",
+            [*causes, *outcome],
+        ).fetchall()
+        assert rows == [(expected,)], outcome
+
+
+@pytest.mark.parametrize(
+    ("crs_elapsed", "distance", "route_median", "expected"),
+    [
+        (120, 500, 118.0, True),
+        (None, 500, 118.0, False),
+        (None, None, None, False),
+        (0, 500, 118.0, False),
+        (-74, 395, 80.0, False),
+        (1, 10, None, True),  # 600 mph
+        (1, 147, 50.0, False),
+        (800, 5000, None, True),
+        (801, 5000, None, False),
+        (60, 650, None, True),  # exactly 650 mph
+        (60, 651, None, False),
+        (120, None, 118.0, False),
+        (120, 0, 118.0, False),
+        (120, -5, 118.0, False),
+        (300, 500, 100.0, True),  # exactly 3x the route median
+        (301, 500, 100.0, False),
+        (301, 500, None, True),  # too few flights for a median
+    ],
+)
+def test_plausible_schedule_matches_sql(
+    con: duckdb.DuckDBPyConnection,
+    crs_elapsed: int | None,
+    distance: int | None,
+    route_median: float | None,
+    expected: bool,
+) -> None:
+    assert cleaning.is_plausible_schedule(crs_elapsed, distance, route_median) is expected
+    rows = con.execute(
+        """SELECT is_plausible_schedule(e, d, m), NOT is_plausible_schedule(e, d, m)
+        FROM (SELECT ?::INTEGER AS e, ?::INTEGER AS d, ?::DOUBLE AS m)""",
+        [crs_elapsed, distance, route_median],
+    ).fetchall()
+    assert rows == [(expected, not expected)]  # never NULL, even when negated
+
+
 def test_season_matches_sql(con: duckdb.DuckDBPyConnection) -> None:
     rows = con.execute("SELECT m, season_of(m) FROM range(1, 13) t(m) ORDER BY m").fetchall()
     assert rows == [(month, cleaning.season(month)) for month in range(1, 13)]
@@ -216,7 +284,17 @@ def test_locked_month_range() -> None:
 
 def test_break_metadata() -> None:
     breaks = {item.id: item for item in STRUCTURAL_BREAKS}
-    assert breaks["hawaiian_code_to_alaska"].date_status == "provisional"
+    assert breaks["hawaiian_code_to_alaska"].first_affected_flight_date == date(2026, 1, 1)
+    assert "not reported as cancelled" in breaks["spirit_shutdown"].note
     assert breaks["spirit_shutdown"].partial_month == "2026-05"
     assert str(breaks["section_511b_reclassification"].first_affected_flight_date) == "2027-01-01"
     assert CAVEATS
+
+
+def test_aircraft_chain_exclusion() -> None:
+    [window] = AIRCRAFT_CHAIN_EXCLUSIONS
+    assert (window.operating_airline, window.start, window.end) == (
+        "AS",
+        date(2026, 1, 1),
+        date(2026, 4, 21),
+    )

@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from datetime import date
 from pathlib import Path
-from typing import Literal, NamedTuple
+from typing import NamedTuple
 
 from pydantic import BaseModel, ConfigDict
 
@@ -87,8 +87,18 @@ TOP_AIRPORTS_LIMIT = 50
 MIN_SAMPLE_SIZE = 30
 SEVERE_DELAY_MINUTES = 180
 
+# Plausible scheduled durations, applied when querying (see cleaning.is_plausible_schedule).
+# The low end is relative to the route: a flat speed floor would drop normal short flights.
+CRS_ELAPSED_MAX_MINUTES = 800
+CRS_IMPLIED_MPH_MAX = 650
+CRS_ROUTE_MEDIAN_MAX_RATIO = 3.0
+
 # BTS treats these as domestic; OurAirports gives each territory its own ISO country code.
 DOMESTIC_ISO_COUNTRIES = ("US", "PR", "VI", "GU", "AS", "MP")
+
+# Retired airport codes still present in older BTS months, mapped to the code OurAirports uses.
+# Only for looking up airport metadata: group and rank by DOT airport ID, which never changed.
+HISTORICAL_IATA_ALIASES = {"PBI": "DJT"}
 
 
 class DepWindow(NamedTuple):
@@ -124,11 +134,23 @@ class StructuralBreak(BaseModel):
     id: str
     title: str
     first_affected_flight_date: date
-    date_status: Literal["confirmed", "provisional"]
     affected_codes: tuple[str, ...] = ()
     partial_month: str | None = None
     note: str
     source: str
+
+
+class ExclusionWindow(BaseModel):
+    """Flights to leave out of one analysis because a field is unreliable. Dates are inclusive."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: str
+    operating_airline: str
+    start: date
+    end: date
+    flights: int
+    note: str
 
 
 class Caveat(BaseModel):
@@ -144,14 +166,13 @@ STRUCTURAL_BREAKS = (
     StructuralBreak(
         id="hawaiian_code_to_alaska",
         title="Hawaiian flights move from HA to AS",
-        first_affected_flight_date=date(2026, 4, 22),
-        date_status="provisional",
+        first_affected_flight_date=date(2026, 1, 1),
         affected_codes=("HA", "AS"),
-        partial_month="2026-04",
         note=(
-            "Press reports say the HA code was replaced by AS on this date. How and when BTS files "
-            "reflect it is unconfirmed: verify from monthly Marketing/Operating counts once "
-            "downloaded."
+            "BTS files list Hawaiian flights as HA through 2025-12-31 (6,705 flights that month) "
+            "and as AS from 2026-01-01, in both airline columns. The date comes from our audit of "
+            "the files. The linked article covers a later public step: Hawaiian flight numbers "
+            "switched from the HA to the AS code on 2026-04-22."
         ),
         source="https://onemileatatime.com/news/hawaiian-ha-code-retired-replaced/",
     ),
@@ -159,12 +180,13 @@ STRUCTURAL_BREAKS = (
         id="spirit_shutdown",
         title="Spirit Airlines ceased operations",
         first_affected_flight_date=date(2026, 5, 2),
-        date_status="confirmed",
         affected_codes=("NK",),
         partial_month="2026-05",
         note=(
-            "Spirit has almost no May 2026 flights and none afterwards. Totals and rankings "
-            "after this date cover a different set of carriers."
+            "Spirit's last BTS rows are for 2026-05-01 (354 flights, 50 cancelled). Flights it "
+            "had scheduled after that are absent, not reported as cancelled, so its cancellation "
+            "rate does not show the shutdown. Later totals and rankings cover a "
+            "different set of carriers."
         ),
         source="https://www.opb.org/article/2026/05/02/spirit-airlines-says-it-will-cease-operations/",
     ),
@@ -172,13 +194,28 @@ STRUCTURAL_BREAKS = (
         id="section_511b_reclassification",
         title="Section 511(b) delay-cause reclassification",
         first_affected_flight_date=date(2027, 1, 1),
-        date_status="confirmed",
         note=(
             "Ten event types leave the Air Carrier cause for a new category. The rule takes "
             "effect 2027-02-01 and applies to flights from 2027-01-01, so CarrierDelay is not "
             "comparable across that date. Outside the current data window."
         ),
         source="https://www.federalregister.gov/d/2026-21058",
+    ),
+)
+
+# Tail-number problems only: these flights stay in every delay and cancellation statistic.
+AIRCRAFT_CHAIN_EXCLUSIONS = (
+    ExclusionWindow(
+        id="hawaiian_tail_collision",
+        operating_airline="AS",
+        start=date(2026, 1, 1),
+        end=date(2026, 4, 21),
+        flights=97_252,
+        note=(
+            "Hawaiian aircraft are reported with an AS suffix (N477HA as N477AS), which clashes "
+            "with real Alaska aircraft, so one tail number can cover two planes. All AS-operated "
+            "flights in the window are excluded from single-aircraft chains."
+        ),
     ),
 )
 

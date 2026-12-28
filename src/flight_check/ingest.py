@@ -25,6 +25,7 @@ from flight_check.config import (
     DB_PATH,
     DOMESTIC_ISO_COUNTRIES,
     END_MONTH,
+    HISTORICAL_IATA_ALIASES,
     PROCESSED_DIR,
     RAW_DIR,
     START_MONTH,
@@ -107,11 +108,11 @@ _DERIVED_COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("security_delay", "INTEGER", f"cause_of(a.security_raw, {_OUTCOME})"),
     ("late_aircraft_delay", "INTEGER", f"cause_of(a.late_aircraft_raw, {_OUTCOME})"),
     (
-        # Late, operated, and no cause reported at all: here the zero fill is not information.
+        # Late and operated, but no cause minutes: the zeros here are not information.
         "causes_missing",
         "BOOLEAN NOT NULL",
-        "COALESCE(a.arr_del15, FALSE) AND NOT a.cancelled AND NOT a.diverted AND COALESCE("
-        "a.carrier_raw, a.weather_raw, a.nas_raw, a.security_raw, a.late_aircraft_raw) IS NULL",
+        "causes_missing_of(a.carrier_raw, a.weather_raw, a.nas_raw, a.security_raw, "
+        f"a.late_aircraft_raw, {_OUTCOME})",
     ),
     ("dep_window", "VARCHAR", "dep_window_of(a.crs_dep_minute)"),
     ("season", "VARCHAR NOT NULL", "season_of(MONTH(a.flight_date))"),
@@ -171,6 +172,13 @@ def _insert_sql() -> str:
     )
 
 
+def _metadata_code(column: str) -> str:
+    """SQL for the code to look up in ``airports``; the stored flight code is left as is."""
+    aliases = HISTORICAL_IATA_ALIASES.items()
+    branches = " ".join(f"WHEN '{old}' THEN '{new}'" for old, new in aliases)
+    return f"CASE {column} {branches} ELSE {column} END"
+
+
 def connect(db_path: Path | str) -> duckdb.DuckDBPyConnection:
     """Open the database and ensure tables, macros and the enriched view exist."""
     if db_path != ":memory:":
@@ -194,15 +202,23 @@ def connect(db_path: Path | str) -> duckdb.DuckDBPyConnection:
     )
     # Left joins: a flight is never lost because its airport has no metadata.
     con.execute(
-        """CREATE OR REPLACE VIEW flights_enriched AS
+        f"""CREATE OR REPLACE VIEW flights_enriched AS
         SELECT f.*,
             o.name AS origin_name, o.municipality AS origin_city, o.iso_region AS origin_region,
             o.latitude_deg AS origin_lat, o.longitude_deg AS origin_lon,
             d.name AS dest_name, d.municipality AS dest_city, d.iso_region AS dest_region,
             d.latitude_deg AS dest_lat, d.longitude_deg AS dest_lon
         FROM flights AS f
-        LEFT JOIN airports AS o ON o.iata_code = f.origin
-        LEFT JOIN airports AS d ON d.iata_code = f.dest"""
+        LEFT JOIN airports AS o ON o.iata_code = {_metadata_code("f.origin")}
+        LEFT JOIN airports AS d ON d.iata_code = {_metadata_code("f.dest")}"""
+    )
+    # Keyed by DOT airport ID, so an airport that changed code still counts once.
+    con.execute(
+        """CREATE OR REPLACE VIEW airport_departures AS
+        SELECT origin_airport_id AS airport_id, arg_max(origin, flight_date) AS latest_code,
+            COUNT(*) AS departures,
+            ROW_NUMBER() OVER (ORDER BY COUNT(*) DESC, origin_airport_id) AS volume_rank
+        FROM flights GROUP BY origin_airport_id"""
     )
     return con
 
@@ -364,9 +380,9 @@ def load_airports(con: duckdb.DuckDBPyConnection, csv_path: Path) -> int:
 def unmatched_airports(con: duckdb.DuckDBPyConnection) -> list[tuple[str, int]]:
     """Airport codes used by flights but absent from ``airports``, with flight-end counts."""
     return con.execute(
-        """SELECT code, COUNT(*) AS n
+        f"""SELECT code, COUNT(*) AS n
         FROM (SELECT origin AS code FROM flights UNION ALL SELECT dest FROM flights)
-        WHERE code NOT IN (SELECT iata_code FROM airports)
+        WHERE {_metadata_code("code")} NOT IN (SELECT iata_code FROM airports)
         GROUP BY code ORDER BY n DESC, code"""
     ).fetchall()
 

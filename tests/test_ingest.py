@@ -74,9 +74,12 @@ def test_outcomes_stay_distinct(con: Con, make_zip: MakeFile, tmp_path: Path) ->
         "DivArrDelay": "240.00",
     }  # fmt: skip
     no_causes = {"ArrDelay": "15.00", "ArrDel15": "1.00"}
+    zero_causes = {"ArrDelay": "332.00", "ArrDel15": "1.00"} | dict.fromkeys(
+        ("CarrierDelay", "WeatherDelay", "NASDelay", "SecurityDelay", "LateAircraftDelay"), "0.00"
+    )
     rows = [
         row | {"OriginAirportID": str(i)}
-        for i, row in enumerate([late, cancelled, diverted, no_causes])
+        for i, row in enumerate([late, cancelled, diverted, no_causes, zero_causes])
     ]
     load(con, make_zip(rows), tmp_path)
     result = con.execute(
@@ -88,8 +91,9 @@ def test_outcomes_stay_distinct(con: Con, make_zip: MakeFile, tmp_path: Path) ->
         (None, None, True, None, None, None, False),
         (None, None, None, None, None, 240, False),
         (15, True, False, 0, 0, None, True),
+        (332, True, True, 0, 0, None, True),
     ]
-    assert con.execute("SELECT late_rows_without_causes FROM ingest_log").fetchall() == [(1,)]
+    assert con.execute("SELECT late_rows_without_causes FROM ingest_log").fetchall() == [(2,)]
 
 
 def test_midnight_and_leading_zero_times(con: Con, make_zip: MakeFile, tmp_path: Path) -> None:
@@ -183,6 +187,24 @@ def test_enriched_view_neither_drops_nor_multiplies_flights(
     rows = con.execute("SELECT dest, dest_name FROM flights_enriched ORDER BY dest").fetchall()
     assert rows == [("QQQ", None), ("SJU", "San Juan")]
     assert ingest.unmatched_airports(con) == [("QQQ", 1)]
+
+
+def test_renamed_airport_matches_metadata_and_counts_once(
+    con: Con, make_zip: MakeFile, make_airports: MakeFile, tmp_path: Path
+) -> None:
+    ingest.load_airports(
+        con, make_airports([{"iata_code": "DJT", "name": "Palm Beach"}, {"iata_code": "SJU"}])
+    )
+    old = {"Origin": "PBI", "OriginAirportID": "14027", "FlightDate": "2025-01-02"}
+    new = old | {"Origin": "DJT", "FlightDate": "2025-01-03"}
+    load(con, make_zip([old, new]), tmp_path)
+    rows = con.execute(
+        "SELECT origin, origin_name FROM flights_enriched ORDER BY flight_date"
+    ).fetchall()
+    assert rows == [("PBI", "Palm Beach"), ("DJT", "Palm Beach")]  # raw codes are kept
+    assert ingest.unmatched_airports(con) == []
+    volumes = con.execute("SELECT * FROM airport_departures").fetchall()
+    assert volumes == [(14027, "DJT", 2, 1)]
 
 
 def test_cli_end_to_end(tmp_path: Path, make_airports: MakeFile) -> None:

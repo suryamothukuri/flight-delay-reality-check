@@ -7,10 +7,18 @@ same cases through both so they cannot drift apart.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import time
 from typing import NamedTuple
 
-from flight_check.config import DEP_WINDOWS, SEASONS, SEVERE_DELAY_MINUTES
+from flight_check.config import (
+    CRS_ELAPSED_MAX_MINUTES,
+    CRS_IMPLIED_MPH_MAX,
+    CRS_ROUTE_MEDIAN_MAX_RATIO,
+    DEP_WINDOWS,
+    SEASONS,
+    SEVERE_DELAY_MINUTES,
+)
 
 RawValue = str | int | float | None
 
@@ -37,6 +45,8 @@ LEAKAGE_BTS_COLUMNS = frozenset(
         "DivReachedDest",
         "DivArrDelay",
         "Duplicate",
+        # Blank only on cancelled flights, so it gives the outcome away.
+        "Tail_Number",
     }
 )
 
@@ -56,6 +66,7 @@ LEAKAGE_TABLE_COLUMNS = frozenset(
         "div_reached_dest",
         "div_arr_delay",
         "duplicate_flag",
+        "tail_number",
         "carrier_delay",
         "weather_delay",
         "nas_delay",
@@ -165,6 +176,32 @@ def clean_cause_minutes(
     return minutes
 
 
+def causes_missing(
+    causes: Sequence[int | None], arr_del15: bool | None, cancelled: bool, diverted: bool
+) -> bool:
+    """True if an operated late flight has no cause minutes: all blank, or summing to zero."""
+    late = bool(arr_del15) and not cancelled and not diverted
+    return late and sum(minutes or 0 for minutes in causes) == 0
+
+
+def is_plausible_schedule(
+    crs_elapsed: int | None, distance: int | None, route_median: float | None
+) -> bool:
+    """True if a scheduled duration is usable; never None, so negating it is safe.
+
+    ``route_median`` is the median ``crs_elapsed_time`` for the same origin and destination
+    airport IDs, in that direction, over rows that pass the other rules. Pass None for routes
+    with fewer than ``MIN_SAMPLE_SIZE`` such rows: only the median check is then skipped.
+    """
+    if crs_elapsed is None or not 0 < crs_elapsed <= CRS_ELAPSED_MAX_MINUTES:
+        return False
+    if distance is None or distance <= 0:
+        return False
+    if distance * 60.0 / crs_elapsed > CRS_IMPLIED_MPH_MAX:
+        return False
+    return route_median is None or crs_elapsed <= CRS_ROUTE_MEDIAN_MAX_RATIO * route_median
+
+
 def _dep_window_case() -> str:
     """Build the SQL CASE for departure windows from the config constant."""
     branches = []
@@ -222,4 +259,17 @@ MACRO_SQL = (
         CASE WHEN cancelled THEN NULL
              WHEN minutes IS NULL AND del15 AND NOT diverted THEN 0
              ELSE minutes END""",
+    """CREATE OR REPLACE TEMP MACRO causes_missing_of(
+            carrier, weather, nas, security, late_aircraft, del15, cancelled, diverted) AS
+        COALESCE(del15, FALSE) AND NOT cancelled AND NOT diverted
+        AND COALESCE(carrier, 0) + COALESCE(weather, 0) + COALESCE(nas, 0)
+            + COALESCE(security, 0) + COALESCE(late_aircraft, 0) = 0""",
+    # Every branch is non-null, so WHERE NOT is_plausible_schedule(...) keeps the blank rows.
+    f"""CREATE OR REPLACE TEMP MACRO is_plausible_schedule(crs_elapsed, distance, route_median) AS
+        CASE WHEN crs_elapsed IS NULL OR crs_elapsed <= 0
+                OR crs_elapsed > {CRS_ELAPSED_MAX_MINUTES} THEN FALSE
+             WHEN distance IS NULL OR distance <= 0 THEN FALSE
+             WHEN distance * 60.0 / crs_elapsed > {CRS_IMPLIED_MPH_MAX} THEN FALSE
+             WHEN route_median IS NULL THEN TRUE
+             ELSE crs_elapsed <= {CRS_ROUTE_MEDIAN_MAX_RATIO} * route_median END""",
 )

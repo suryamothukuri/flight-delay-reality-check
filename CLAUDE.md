@@ -42,7 +42,8 @@ over academic complexity.
 4. **Target leakage rule (for Phase 2 modeling):** Pre-departure models MUST exclude post-flight
    columns: `DepTime`, `DepDelay`, `ArrTime`, `ArrDelay`, `ArrDel15`, `ActualElapsedTime`,
    `AirTime`, `TaxiOut`, `TaxiIn`, `CarrierDelay`, `WeatherDelay`, `NASDelay`, `SecurityDelay`,
-   `LateAircraftDelay`, `Cancelled`, `CancellationCode`, `Diverted`.
+   `LateAircraftDelay`, `Cancelled`, `CancellationCode`, `Diverted`, `Tail_Number` (blank only on
+   cancelled flights, so it reveals the outcome; keep it in DuckDB for the aircraft chains).
 5. **Sample-size guard:** Flag any `(origin, dest, carrier, month/season, time_window)` cell
    with `n < 30` flights as `low_sample = true` so small-sample noise is muted in the UI.
 6. **Documented domain caveats (expose in export metadata & UI Receipts sheet):**
@@ -52,6 +53,21 @@ over academic complexity.
      Spirit shutdown) must be annotated in monthly trend metadata.
    - Upcoming `Jan 2027` Section 511(b) reclassification creates a future before/after schema
      break for `CarrierDelay`.
+
+## Audit Findings (all 22 months, 14,281,621 flights)
+- **Airports:** group and rank by DOT airport ID, using the `airport_departures` view. ID `14027`
+  (West Palm Beach) changes code from `PBI` to `DJT` on `2026-08-01`. By departures, `SJU` is #48
+  and in the Top 50; `PBI`/`DJT` is #53 and is not.
+- **Hawaiian:** `HA` becomes `AS` in both airline columns on `2026-01-01`.
+- **Spirit:** `NK` stops after `2026-05-01` (354 flights that day, 50 cancelled). Later scheduled
+  flights are absent, not reported as cancelled.
+- **Tail numbers:** `AS` tail numbers collide from `2026-01-01` through `2026-04-21`, because
+  Hawaiian aircraft are reported with an `AS` suffix. Exclude all 97,252 `AS`-operated flights in
+  that window from the aircraft chains (`AIRCRAFT_CHAIN_EXCLUSIONS`), but not from other statistics.
+- **Causes:** 180 late flights are `causes_missing`: 179 all-zero (Southwest) and 1 blank (Frontier).
+- **Duplicates:** 0 `Duplicate = 'Y'` rows.
+- **Schedule padding:** `is_plausible_schedule` drops 80 rows: 58 unusable `CRSElapsedTime` values
+  and 22 above 3x the median for that route and direction.
 
 ## Planned Export Contracts (Phase 1 — keep Phase 0 DuckDB schema compatible)
 1. `airports.json` — Top 50 airport metadata, lat/lon (`OurAirports`), volume, hub delay/cancel rates.

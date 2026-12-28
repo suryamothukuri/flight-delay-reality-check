@@ -1,0 +1,36 @@
+/* Latin subsets only, served from our own files. */
+@font-face {
+  font-family: "Anybody";
+  font-weight: 100 900;
+  font-stretch: 50% 150%;
+  font-display: swap;
+  src: url("@fontsource-variable/anybody/files/anybody-latin-wdth-normal.woff2") format("woff2");
+}
+@font-face {
+  font-family: "B612";
+  font-weight: 400;
+  font-display: swap;
+  src: url("@fontsource/b612/files/b612-latin-400-normal.woff2") format("woff2");
+}
+@font-face {
+  font-family: "B612";
+  font-weight: 700;
+  font-display: swap;
+  src: url("@fontsource/b612/files/b612-latin-700-normal.woff2") format("woff2");
+}
+/* B612 Mono without its comma, period and colon. In a monospace face they take a whole digit
+   width, so 14,281,621 reads as three numbers. Those three come from B612 instead. */
+@font-face {
+  font-family: "Flight Mono";
+  font-weight: 400;
+  font-display: swap;
+  src: url("@fontsource/b612-mono/files/b612-mono-latin-400-normal.woff2") format("woff2");
+  unicode-range: U+20-2B, U+2D, U+2F-39, U+3B-7E, U+D7, U+2013, U+2212;
+}
+@font-face {
+  font-family: "Flight Mono";
+  font-weight: 700;
+  font-display: swap;
+  src: url("@fontsource/b612-mono/files/b612-mono-latin-700-normal.woff2") format("woff2");
+  unicode-range: U+20-2B, U+2D, U+2F-39, U+3B-7E, U+D7, U+2013, U+2212;
+}

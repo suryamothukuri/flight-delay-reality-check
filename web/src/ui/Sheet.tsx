@@ -30,13 +30,11 @@ export function Sheet({ title, wide, onClose, children }: Props) {
         if (event.target === ref.current) onClose(); // the backdrop
       }}
     >
-      <div className="sheet-body">
-        <header>
-          <h2 id={id}>{title}</h2>
-          <button type="button" className="quiet" onClick={onClose}>Close</button>
-        </header>
-        {children}
-      </div>
+      <header>
+        <h2 id={id}>{title}</h2>
+        <button type="button" className="quiet" onClick={onClose}>Close</button>
+      </header>
+      <div className="sheet-body">{children}</div>
     </dialog>
   );
 }

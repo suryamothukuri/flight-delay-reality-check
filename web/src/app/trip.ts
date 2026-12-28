@@ -1,5 +1,5 @@
 import { records } from "../exports/table";
-import type { RouteFile } from "../exports/types";
+import type { Hub, RouteFile } from "../exports/types";
 import { monthName, weekdayName, windowInfo } from "../lib/time";
 import type { UrlState } from "./urlState";
 
@@ -43,8 +43,24 @@ export function observedFor(route: RouteFile, destId: number | null, url: UrlSta
   return found;
 }
 
-/** The airline with the most flights on a route, used when none was chosen. */
-export function busiestCarrier(route: RouteFile, destId: number): string | null {
-  const rows = records(route.carriers).filter((row) => row.dest_id === destId);
-  return rows.reduce((best, row) => (best === null || row.n > best.n ? row : best), null as (typeof rows)[0] | null)?.carrier ?? null;
+/** Airlines with flights on a route, or anywhere from the airport when no destination is given. Busiest first. */
+export function carriersOn(route: RouteFile, destId: number | null): { carrier: string; n: number }[] {
+  const flights = new Map<string, number>();
+  for (const row of records(route.carriers)) {
+    if (destId === null || row.dest_id === destId) flights.set(row.carrier, (flights.get(row.carrier) ?? 0) + row.n);
+  }
+  return [...flights].map(([carrier, n]) => ({ carrier, n })).sort((a, b) => b.n - a.n);
 }
+
+/**
+ * The airline an estimate uses: the one asked for if it flies the route, otherwise the busiest there.
+ * `missing` names an airline that was asked for but does not fly the route.
+ */
+export function carrierFor(route: RouteFile, destId: number, wanted: string | null): { carrier: string | null; missing: string | null } {
+  const flown = carriersOn(route, destId);
+  if (wanted !== null && flown.some((row) => row.carrier === wanted)) return { carrier: wanted, missing: null };
+  return { carrier: flown[0]?.carrier ?? null, missing: wanted };
+}
+
+/** Whether a link names the same airport as both ends, by its current code or an older one. */
+export const sameEnds = (hub: Hub, url: UrlState) => url.dest !== null && (url.dest === hub.iata || hub.aliases.includes(url.dest));

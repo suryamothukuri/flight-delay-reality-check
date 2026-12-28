@@ -2,33 +2,33 @@ import { useMemo, useState } from "react";
 import type { ViewProps } from "../app/types";
 import { records } from "../exports/table";
 import type { HeatCell } from "../exports/types";
-import { LATE_COLORS, LATE_LABELS, lateTier } from "../lib/colors";
+import { LATE_COLORS, LATE_LABELS, LATE_TEXT, lateTier } from "../lib/colors";
 import { count, percent } from "../lib/format";
-import { hourLabel, WEEKDAYS, WINDOWS } from "../lib/time";
+import { hourLabel, WEEKDAYS } from "../lib/time";
 import { Canvas, CHART_TEXT, TOOLTIP } from "../ui/Canvas";
 import { DataTable } from "../ui/DataTable";
+import { Figure } from "../ui/Figure";
 import { Segmented } from "../ui/Segmented";
 import { useWidth } from "../ui/useWidth";
+import "./timing.css";
+import { DAY, extremes, idleHours, splitWindows, type Metric } from "./timingData";
 
-type Metric = "delay_15_rate" | "severe_3hr_cancel_rate" | "cancel_rate";
-const METRICS: { value: Metric; label: string }[] = [
-  { value: "delay_15_rate", label: "15+ min late" },
-  { value: "severe_3hr_cancel_rate", label: "3+ hours late or canceled" },
-  { value: "cancel_rate", label: "Canceled" },
+const METRICS: { value: Metric; label: string; title: string }[] = [
+  { value: "delay_15_rate", label: "15+ min late", title: "Share of completed flights landing 15+ minutes late" },
+  { value: "severe_3hr_cancel_rate", label: "3+ hours late or canceled", title: "Share of flights canceled or landing 3+ hours late" },
+  { value: "cancel_rate", label: "Canceled", title: "Share of scheduled flights canceled" },
 ];
-/** Steps of the disruption color, from the chart ground up to full strength. */
+/** The two rarer outcomes use the same five colors with their own, lower steps. */
 const SEVERE_BREAKS = [0.01, 0.02, 0.04, 0.08];
-const SEVERE_COLORS = ["#45302F", "#6F3C36", "#99483F", "#C45548", "#EF6351"];
 const SEVERE_LABELS = ["under 1%", "1–2%", "2–4%", "4–8%", "8% or more"];
 
 const look = (metric: Metric, rate: number) => {
-  if (metric === "delay_15_rate") {
-    const tier = lateTier(rate);
-    return { fill: LATE_COLORS[tier]!, text: tier < 2 ? "#FFFFFF" : CHART_TEXT.ground };
-  }
-  const tier = SEVERE_BREAKS.filter((limit) => rate >= limit).length;
-  return { fill: SEVERE_COLORS[tier]!, text: tier < 4 ? "#FFFFFF" : CHART_TEXT.ground };
+  const tier = metric === "delay_15_rate" ? lateTier(rate) : SEVERE_BREAKS.filter((limit) => rate >= limit).length;
+  return { fill: LATE_COLORS[tier]!, text: LATE_TEXT[tier]! };
 };
+
+/** Keeps "5 AM" on one line. */
+const unbroken = (text: string) => text.replace(/ (?=[AP]M)/g, "\u00a0");
 
 /** Hatching for cells with fewer than 30 flights. */
 function hatch(): HTMLCanvasElement {
@@ -54,35 +54,36 @@ interface RenderApi {
   size(value: [number, number]): [number, number];
 }
 
-/** The day starts at 5 AM, like the export's departure windows. */
-const DAY = Array.from({ length: 24 }, (_, i) => (i + 5) % 24);
-
-export default function TimingView({ hub, route, dest, open, go }: ViewProps) {
+export default function TimingView({ hub, route, dest, url, open, go }: ViewProps) {
   const [metric, setMetric] = useState<Metric>("delay_15_rate");
+  const [hoursFor, setHoursFor] = useState<string | null>(null);
   const [ref, width] = useWidth<HTMLDivElement>();
-  const tall = !dest && width < 640; // 24 columns do not fit a phone, so hours become rows
-  // Hours when nothing is scheduled at this airport get no column.
-  const hours = useMemo(() => {
-    const used = new Set(route ? records(route.origin_heatmap).map((row) => row.hour) : []);
-    return DAY.filter((hour) => used.has(hour));
-  }, [route]);
-  const cells = useMemo(() => {
-    if (!route) return [];
-    if (dest) {
-      return records(route.heatmap)
-        .filter((row) => row.dest_id === dest.dest_id)
-        .map((row) => ({ cell: row as HeatCell, slot: WINDOWS.findIndex((item) => item.id === row.dep_window) }));
+  const pair = dest ? `${hub?.iata}–${dest.iata}` : null;
+  // The hourly choice belongs to one route. A new search starts on its own route again.
+  const byHour = !pair || hoursFor === pair;
+  const narrow = width < 640;
+  const tall = byHour && narrow; // 24 columns do not fit a phone, so hours become rows
+  const { cells, slots, idle } = useMemo(() => {
+    if (!route) return { cells: [], slots: [], idle: [] };
+    if (byHour) {
+      const rows = records(route.origin_heatmap);
+      const used = new Set(rows.map((row) => row.hour));
+      const hours = DAY.filter((hour) => used.has(hour));
+      return { cells: rows.map((row) => ({ cell: row as HeatCell, slot: hours.indexOf(row.hour) })), slots: hours.map(hourLabel), idle: idleHours(used) };
     }
-    return records(route.origin_heatmap).map((row) => ({ cell: row as HeatCell, slot: hours.indexOf(row.hour) }));
-  }, [route, dest, hours]);
-  const slots = useMemo(() => (dest ? WINDOWS.map((item) => item.hours) : hours.map(hourLabel)), [dest, hours]);
-  const title = (index: number) => {
-    const { cell, slot } = cells[index]!;
-    return `${WEEKDAYS[cell.weekday - 1]}, ${slots[slot]}`;
-  };
+    const rows = records(route.heatmap).filter((row) => row.dest_id === dest?.dest_id);
+    const windows = splitWindows(new Set(rows.map((row) => row.dep_window)));
+    return {
+      cells: rows.map((row) => ({ cell: row as HeatCell, slot: windows.shown.findIndex((item) => item.id === row.dep_window) })),
+      slots: windows.shown.map((item) => item.hours), idle: windows.idle.map((item) => item.hours),
+    };
+  }, [route, dest, byHour]);
+  const title = ({ cell, slot }: (typeof cells)[number]) => `${WEEKDAYS[cell.weekday - 1]}, ${slots[slot]}`;
 
   const option = useMemo(() => {
     const pattern = hatch();
+    const twoLines = !byHour && (width - 76) / slots.length < 80; // "9 AM–3 PM" is 72 px wide
+    const you = url.weekday === null ? null : WEEKDAYS[url.weekday - 1]!.slice(0, 3);
     const days = WEEKDAYS.map((day) => day.slice(0, 3));
     const axis = (data: string[], isSlots: boolean, vertical: boolean) => ({
       type: "category" as const,
@@ -92,13 +93,15 @@ export default function TimingView({ hub, route, dest, open, go }: ViewProps) {
       axisLine: { show: false },
       axisTick: { show: false },
       axisLabel: {
-        color: CHART_TEXT.muted, fontFamily: CHART_TEXT.sans, fontSize: 13,
-        interval: isSlots && !dest && !vertical ? (index: number) => index % (width < 1000 ? 3 : 2) === 1 : 0,
+        color: CHART_TEXT.ink, fontFamily: CHART_TEXT.sans, fontSize: narrow ? 13 : 14, lineHeight: 17,
+        interval: isSlots && byHour && !vertical ? (index: number) => index % (width < 1000 ? 3 : 2) === 1 : 0,
+        formatter: (text: string) => (!isSlots && text === you ? `{you|${text}${narrow ? "\n" : " "}(you)}` : isSlots && twoLines ? text.replace(/(?<=M)–/, "–\n") : text),
+        rich: { you: { fontWeight: 700, color: CHART_TEXT.ink, fontFamily: CHART_TEXT.sans, fontSize: tall ? 11 : narrow ? 13 : 14, lineHeight: 17 } },
       },
     });
     return {
       animation: false,
-      grid: { left: tall ? 58 : 48, right: 4, top: 32, bottom: 4 },
+      grid: { left: tall ? 58 : you && !narrow ? 88 : 48, right: 4, top: (tall && you) || twoLines ? 46 : 32, bottom: 4 },
       xAxis: tall ? axis(days, false, false) : axis(slots, true, false),
       yAxis: tall ? axis(slots, true, true) : axis(days, false, true),
       tooltip: {
@@ -108,9 +111,9 @@ export default function TimingView({ hub, route, dest, open, go }: ViewProps) {
           const line = (name: string, value: string) =>
             `<div style="display:flex;justify-content:space-between;gap:24px"><span>${name}</span><b style="font-family:${CHART_TEXT.mono}">${value}</b></div>`;
           return (
-            `<b>${title(dataIndex)}</b>${line("Flights", count(cell.n))}` +
+            `<b>${title(cells[dataIndex]!)}</b>${line("Flights", count(cell.n))}` +
             METRICS.map((item) => line(item.label, percent(cell[item.value]))).join("") +
-            (cell.low_sample ? "<div>Under 30 flights, mostly noise</div>" : "")
+            (cell.low_sample ? "<div>Fewer than 30 flights, mostly noise</div>" : "")
           );
         },
       },
@@ -126,16 +129,18 @@ export default function TimingView({ hub, route, dest, open, go }: ViewProps) {
           const children: object[] = [{
             type: "rect",
             shape: { x: cx - w / 2 + 1, y: cy - h / 2 + 1, width: w - 2, height: h - 2 },
-            style: { fill: cell.low_sample ? { image: pattern, repeat: "repeat" } : style.fill },
+            style: { fill: cell.low_sample || cell[metric] === null ? { image: pattern, repeat: "repeat" } : style.fill },
             emphasis: { style: { stroke: CHART_TEXT.ink, lineWidth: 2 } },
           }];
-          if (dest) {
+          if (!byHour) {
+            // On hatching, the number sits on a plain white tag so the lines never cross it.
             children.push({
               type: "text",
               silent: true,
               style: {
-                x: cx, y: cy, text: percent(cell[metric], w < 80 ? 0 : 1), align: "center", verticalAlign: "middle",
-                fill: cell.low_sample ? CHART_TEXT.muted : style.text, font: `700 ${w < 80 ? 15 : 19}px ${CHART_TEXT.mono}`,
+                x: cx, y: cy, text: percent(cell[metric]), align: "center", verticalAlign: "middle",
+                fill: cell.low_sample ? CHART_TEXT.ink : style.text, font: `${cell.low_sample ? 400 : 700} ${w < 80 ? 13 : w < 130 ? 15 : 18}px ${CHART_TEXT.mono}`,
+                ...(cell.low_sample && { backgroundColor: CHART_TEXT.ground, padding: [3, w < 60 ? 2 : 6], borderRadius: 6 }),
               },
             });
           }
@@ -143,8 +148,8 @@ export default function TimingView({ hub, route, dest, open, go }: ViewProps) {
         },
       }],
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- title() depends only on cells and slots
-  }, [cells, slots, metric, tall, width, dest]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- title() depends only on slots
+  }, [cells, slots, metric, tall, narrow, width, byHour, url.weekday]);
 
   if (!hub) {
     return (
@@ -155,47 +160,82 @@ export default function TimingView({ hub, route, dest, open, go }: ViewProps) {
     );
   }
   if (!route) return <p className="status" role="status">Loading flight times</p>;
-  const solid = cells.filter(({ cell }) => !cell.low_sample && cell[metric] !== null);
-  const by = (pick: (a: number, b: number) => boolean) =>
-    solid.reduce((best, item) => (pick(item.cell[metric]!, best.cell[metric]!) ? item : best), solid[0]!);
-  const [worst, best] = solid.length ? [by((a, b) => a > b), by((a, b) => a < b)] : [null, null];
-  const name = METRICS.find((item) => item.value === metric)!.label.toLowerCase();
+  const measure = METRICS.find((item) => item.value === metric)!;
+  const { solid, lowest, highest } = extremes(cells, metric);
   const show = (index: number) => {
     const item = cells[index];
-    if (item) open({ kind: "cell", title: title(index), cell: item.cell });
+    if (item) open({ kind: "cell", title: title(item), cell: item.cell });
   };
-  const late = metric === "delay_15_rate";
+  const where = byHour ? `all departures from ${hub.iata}` : pair;
+  const few = cells.some(({ cell }) => cell.low_sample);
+  const card = (kind: "lowest" | "highest", found: NonNullable<typeof lowest>) => (
+    <div className={`extreme ${kind}`} data-extreme={kind}>
+      <dt>{kind === "lowest" ? "Lowest" : "Highest"} <b>{WEEKDAYS[found.item.cell.weekday - 1]}, <span className="keep">{slots[found.item.slot]}</span></b></dt>
+      <dd>
+        <Figure text={percent(found.item.cell[metric])} />
+        <small>of {count(found.item.cell.n)} flights{found.ties > 0 && `. ${count(found.ties)} other ${found.ties === 1 ? "slot has" : "slots have"} the same rate`}</small>
+      </dd>
+    </div>
+  );
   return (
     <div className="view-body" ref={ref}>
       <div className="view-head">
-        <h2>{dest ? `Best and worst times, ${hub.iata}–${dest.iata}` : `Best and worst times to leave ${hub.iata}`}</h2>
-        <Segmented label="Measure" options={METRICS} value={metric} onChange={setMetric} />
+        <h2>{byHour ? `Best and worst times to leave ${hub.iata}` : `Best and worst times, ${pair}`}</h2>
+        <div className="controls">
+          {pair && (
+            <Segmented
+              label="Flights shown"
+              options={[{ value: "route", label: pair }, { value: "hours", label: `All of ${hub.iata} by hour` }]}
+              value={byHour ? "hours" : "route"}
+              onChange={(value) => setHoursFor(value === "hours" ? pair : null)}
+            />
+          )}
+          <Segmented label="Measure" options={METRICS} value={metric} onChange={setMetric} />
+        </div>
       </div>
-      {worst && best && (
-        <p className="readline">
-          Lowest: <b>{title(cells.indexOf(best))}</b> <b className="mono">{percent(best.cell[metric])}</b>. Highest:{" "}
-          <b>{title(cells.indexOf(worst))}</b> <b className="mono">{percent(worst.cell[metric])}</b>.
-        </p>
-      )}
-      <Canvas
-        option={option}
-        height={tall ? 640 : dest ? 380 : 330}
-        label={worst && best ? `Heatmap of ${name} by weekday and departure time. Lowest on ${title(cells.indexOf(best))}, ${percent(best.cell[metric])}. Highest on ${title(cells.indexOf(worst))}, ${percent(worst.cell[metric])}.` : `Heatmap of ${name}. Every cell has under 30 flights.`}
-        onClick={show}
-      />
-      <ul className="legend">
-        {(late ? LATE_COLORS : SEVERE_COLORS).map((color, i) => (
-          <li key={color}><i style={{ background: color }} aria-hidden="true" />{(late ? LATE_LABELS : SEVERE_LABELS)[i]}</li>
-        ))}
-        <li><i className="low-swatch" aria-hidden="true" />under 30 flights</li>
-      </ul>
-      <p className="note">All 22 months together, by scheduled local departure. Select a cell for its counts.</p>
+      <div className="timing">
+        {lowest && highest ? (
+          <dl className="extremes">{card("lowest", lowest)}{card("highest", highest)}</dl>
+        ) : (
+          <div className="extremes none">
+            <h3>{solid ? "No best or worst time" : "Too few flights to pick a best time"}</h3>
+            <p>
+              {solid === 0
+                ? `All ${count(cells.length)} day and time slots have fewer than 30 flights, so their rates are mostly noise.`
+                : solid === 1
+                  ? "Only one day and time slot has 30 or more flights, so there is nothing to compare it with."
+                  : `All ${count(solid)} slots with 30 or more flights have the same rate.`}
+            </p>
+            {!byHour && solid < 2 && <button type="button" className="quiet" onClick={() => setHoursFor(pair)}>See all of {hub.iata} by hour</button>}
+          </div>
+        )}
+        <div className="card heat">
+          <p className="chart-title">{measure.title}, {where}</p>
+          <Canvas
+            option={option}
+            height={tall ? slots.length * 27 + 50 : byHour ? 360 : 420}
+            label={`Heatmap by weekday and departure time. ${measure.title}, ${where}. ${lowest && highest ? `Lowest on ${title(lowest.item)}, ${percent(lowest.item.cell[metric])}. Highest on ${title(highest.item)}, ${percent(highest.item.cell[metric])}.` : solid ? "No slot stands out." : "Every slot has fewer than 30 flights."}`}
+            onClick={show}
+          />
+          <ul className="legend">
+            {LATE_COLORS.map((color, i) => (
+              <li key={color}><i style={{ background: color }} aria-hidden="true" />{(metric === "delay_15_rate" ? LATE_LABELS : SEVERE_LABELS)[i]}</li>
+            ))}
+            {few && <li><i className="low-swatch" aria-hidden="true" />fewer than 30 flights</li>}
+          </ul>
+          <p className="note" data-timing-note>
+            All 22 months together, by scheduled local departure.
+            {idle.length > 0 && ` No flights ${byHour ? `leave ${hub.iata}` : `on ${pair} leave`} ${unbroken(idle.join(" or "))}.`}
+            {cells.length < slots.length * 7 && " A blank cell had no flights."} Select a cell for its counts.
+          </p>
+        </div>
+      </div>
       <DataTable
         caption="Rates by weekday and departure time"
         columns={["Departure", "Flights", ...METRICS.map((item) => item.label)]}
-        rows={cells.map(({ cell }, i) => ({
+        rows={cells.map((item, i) => ({
           key: String(i),
-          cells: [title(i), count(cell.n), ...METRICS.map((item) => percent(cell[item.value]))],
+          cells: [title(item), count(item.cell.n), ...METRICS.map(({ value }) => percent(item.cell[value]))],
           onSelect: () => show(i),
         }))}
       />

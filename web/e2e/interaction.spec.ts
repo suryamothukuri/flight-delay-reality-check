@@ -87,18 +87,27 @@ test("map and heatmap clicks update the page", async ({ page }) => {
   await expect(page).toHaveURL(/origin=DEN/);
   await page.goto("/?origin=ORD&dest=AUS&view=timing");
   await settled(page);
-  await page.locator("canvas").click({ position: { x: 850, y: 60 } });
+  const { width } = (await page.locator("canvas").boundingBox())!;
+  await page.locator("canvas").click({ position: { x: 48 + (width - 52) * 0.625, y: 60 } }); // middle of the third of four columns
   await expect(page.getByRole("dialog")).toContainText("Monday, 3–9 PM");
 });
 
-test("split-flap cells turn once, and not at all with reduced motion", async ({ page }) => {
-  const name = () => page.locator(".flap-cell").first().evaluate((cell) => getComputedStyle(cell).animationName);
+test("the tab and its band share a color, which fades calmly or not at all with reduced motion", async ({ page }) => {
+  const bands = { Map: "#7cc4f2", "Fair ranking": "#1a1446", "Domino ripple": "#e9e7f7", Timing: "#dceffb", "Schedule check": "#0b4a86", "Risk model": "#ffc629" };
+  const style = (name: "backgroundColor" | "transitionDuration") => page.locator("#view").evaluate((view, key) => getComputedStyle(view)[key], name);
   await page.goto("/");
   await settled(page);
-  expect(await name()).toBe("flap");
-  expect(await page.locator(".flap-cell").first().evaluate((cell) => getComputedStyle(cell).animationIterationCount)).toBe("1");
+  expect(await style("transitionDuration")).toBe("0.2s");
   await page.emulateMedia({ reducedMotion: "reduce" });
-  expect(await name()).toBe("none");
+  expect(await style("transitionDuration")).toBe("0s");
+  for (const [name, hex] of Object.entries(bands)) {
+    const tab = page.getByRole("tab", { name });
+    await tab.click();
+    await settled(page);
+    const rgb = `rgb(${[1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)).join(", ")})`;
+    expect(await style("backgroundColor"), name).toBe(rgb);
+    expect(await tab.evaluate((button) => getComputedStyle(button).backgroundColor), name).toBe(rgb);
+  }
 });
 
 test("the search hint fits, and clears the Check button", async ({ page }) => {

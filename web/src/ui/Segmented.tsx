@@ -7,7 +7,7 @@ interface Props<T extends string> {
   onChange: (value: NoInfer<T>) => void;
 }
 
-/** One-of-a-few choice, styled as a strip of ticket stubs. Arrow keys work as in any radio group. */
+/** One-of-a-few choice, styled as one pill. Arrow keys work as in any radio group. */
 export function Segmented<T extends string>({ label, options, value, onChange }: Props<T>) {
   const name = useId();
   return (

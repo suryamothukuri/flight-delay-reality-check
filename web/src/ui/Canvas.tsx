@@ -38,27 +38,27 @@ export function Canvas({ option, height, label, onClick }: Props) {
     chart.current?.setOption(option, { notMerge: true });
   }, [option, height]);
   return (
-    <div role="img" aria-label={label}>
+    <div className="canvas" role="img" aria-label={label}>
       <div ref={box} style={{ height }} />
     </div>
   );
 }
 
 export const CHART_TEXT = {
-  sans: "'Archivo Variable', sans-serif",
-  mono: "'Flight Mono', 'Archivo Variable', monospace",
-  ink: "#ECE8DC",
-  muted: "#A7B3B6",
-  line: "#46565F",
-  control: "#768890",
-  ground: "#1A2429",
+  sans: "'B612', sans-serif",
+  mono: "'Flight Mono', 'B612', monospace",
+  ink: "#1a1446",
+  muted: "#4a446f",
+  line: "#9fb6c9",
+  control: "#7d7899",
+  ground: "#ffffff",
 };
 
 export const TOOLTIP = {
-  backgroundColor: "#28353C",
-  borderColor: "#768890",
-  borderWidth: 1,
-  padding: [8, 12],
-  extraCssText: "border-radius:2px;box-shadow:none",
-  textStyle: { color: "#ECE8DC", fontFamily: CHART_TEXT.sans, fontSize: 14 },
+  backgroundColor: "#1a1446",
+  borderWidth: 0,
+  confine: true, // stays inside the chart, so it never widens the page
+  padding: [10, 14],
+  extraCssText: "border-radius:14px;box-shadow:none",
+  textStyle: { color: "#ffffff", fontFamily: CHART_TEXT.sans, fontSize: 14 },
 };

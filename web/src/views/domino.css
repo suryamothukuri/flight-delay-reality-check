@@ -1,0 +1,79 @@
+/* The dusk photo runs to the edges, so this view sets its own padding. */
+.view:has(> .domino) { padding: 0; }
+.domino > .view-body { padding: 52px var(--gutter) 64px; }
+.curve-card { padding: 28px 32px; display: grid; gap: 16px; }
+.curve { display: grid; gap: 14px; min-width: 0; }
+.curve > div { min-width: 0; }
+.curve-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: end; gap: 10px 40px; }
+.curve-head .chart-title { max-width: 27em; text-wrap: balance; flex: 1 1 260px; }
+.peak { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 14px; }
+.peak .figure { font-size: 40px; }
+svg .peak-label { fill: var(--ink); font-weight: 700; font-size: 15px; paint-order: stroke; stroke: #ffffff; stroke-width: 4px; }
+.area { fill: rgb(26 20 70 / 0.07); }
+.area.aircraft { fill: rgb(74 63 191 / 0.1); }
+.line-aircraft { stroke-width: 3.5; }
+
+.aircraft-day { position: relative; isolation: isolate; display: grid; gap: 26px; padding: 56px var(--gutter) 72px; background: #29304f; color: #ffffff; --panel: #29304f; --ink: #ffffff; }
+.aircraft-day > img { position: absolute; inset: 0; z-index: -2; width: 100%; height: 100%; object-fit: cover; object-position: 100% 100%; }
+/* The crop keeps the aircraft in the photo fully behind the card, or out of frame below 1100 px. */
+/* Darkens the lit clouds behind the title and the footnote. Checked against rendered pixels in e2e/domino.spec.ts. */
+.aircraft-day::before { content: ""; position: absolute; inset: 0; z-index: -1; background: linear-gradient(180deg, rgb(20 24 52 / 0.55), rgb(20 24 52 / 0.35) 220px, rgb(20 24 52 / 0.35) calc(100% - 320px), rgb(16 18 42 / 0.72) calc(100% - 180px), rgb(16 18 42 / 0.72)); }
+.aircraft-day h3 { font: 700 15px/1.3 var(--sans); }
+.aircraft-body { display: grid; grid-template-columns: 290px minmax(0, 1fr); gap: 24px; align-items: start; }
+.chain-picker { padding: 24px 14px; display: grid; gap: 20px; }
+.chain-picker h3 { padding-inline: 10px; margin-bottom: 6px; }
+.stub { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; width: 100%; padding: 9px 10px; border-radius: 12px; }
+.stub > span > small { display: block; }
+.stub:hover { background: var(--raised); }
+.stub[aria-pressed="true"] { background: var(--ink); color: var(--on-ink); }
+.stub[aria-pressed="true"] small { color: var(--on-ink); }
+.chain { padding: 26px 28px; display: grid; gap: 18px; min-width: 0; }
+.chain > * { min-width: 0; }
+
+.legs { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); }
+.legs button { display: grid; gap: 8px; width: 100%; height: 100%; padding: 8px 8px 10px; border-radius: 14px; }
+.legs button:hover { background: var(--ground); }
+.legs button[aria-pressed="true"] { background: var(--raised); }
+.legs button:focus-visible { outline-offset: -3px; }
+/* The tallest bar is 200 px. The space above it holds the number. */
+.leg-bar { display: flex; flex-direction: column; justify-content: flex-end; height: 200px; margin-top: 54px; border-bottom: 3px solid var(--ink); }
+.leg-bar i { flex: none; }
+.leg-bar .own { background: #a9a5c4; border-radius: 8px 8px 0 0; }
+.leg-bar .own + .inherited { border-top: 2px solid #ffffff; }
+.leg-bar .inherited { background: var(--cause-late-aircraft); }
+.leg-delay { line-height: 1.15; padding-bottom: 6px; }
+.leg-delay b { display: block; font: 800 26px/1.05 var(--display); font-stretch: 125%; }
+.leg-delay small { white-space: nowrap; }
+.leg-route { display: grid; line-height: 1.35; }
+
+.leg-card { border-radius: 18px; background: var(--ground); padding: 18px 20px; display: grid; gap: 12px; }
+.leg-card h3 { font-size: 16px; }
+.leg-card dl { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px 24px; }
+.leg-card .keep { white-space: nowrap; }
+.leg-card dt { color: var(--muted); font-size: 14px; }
+.leg-card dd > span, .leg-card dd > small { display: block; }
+.leg-card .blamed { grid-column: 1 / -1; border-top: 1px solid var(--line); padding-top: 12px; }
+.dusk-note { font-size: 15px; max-width: 78ch; }
+
+@media (max-width: 1100px) {
+  .aircraft-day > img { object-position: 0 100%; }
+  .aircraft-body { grid-template-columns: minmax(0, 1fr); }
+  .chain-picker { grid-template-columns: 1fr 1fr; align-items: start; }
+}
+@media (max-width: 600px) {
+  .domino > .view-body { padding: 32px var(--gutter) 40px; }
+  .curve-card { padding: 20px 14px; }
+  .curve-card .chart-title, .curve-card .peak, .curve-card .readline, .curve-card .data-table { padding-inline: 4px; }
+  .peak .figure { font-size: 32px; }
+  .aircraft-day { padding-block: 40px 48px; gap: 18px; }
+  .chain-picker { grid-template-columns: minmax(0, 1fr); gap: 14px; padding: 18px 8px; }
+  .chain { padding: 20px 12px; }
+  .legs button { padding: 6px 3px 8px; }
+  .leg-bar { height: 130px; margin-top: 44px; }
+  .leg-delay b { font-size: 17px; font-stretch: 105%; }
+  .leg-delay small { font-size: 12px; white-space: normal; display: block; line-height: 1.1; }
+  .leg-route .mono { font-size: 13px; }
+  .leg-route small { font-size: 12px; }
+  .leg-card { padding: 16px 14px; }
+  .leg-card dl { grid-template-columns: 1fr 1fr; }
+}

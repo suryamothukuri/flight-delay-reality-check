@@ -1,6 +1,9 @@
-/** Late-rate steps. The darkest is for fills only: it is too dark for text on these surfaces. */
+/** Late-rate steps, for fills only. The two palest need an outline on the sky blue. */
 export const LATE_BREAKS = [0.12, 0.18, 0.24, 0.32] as const;
-export const LATE_COLORS = ["#7A6233", "#96742F", "#B88A2C", "#DBA632", "#F7CB66"] as const;
+export const LATE_COLORS = ["#f5bfae", "#ec9a86", "#de7059", "#b02410", "#6b1206"] as const;
+
+/** Text color that reads on each step (5.3:1 or better). */
+export const LATE_TEXT = ["#1a1446", "#1a1446", "#1a1446", "#ffffff", "#ffffff"] as const;
 
 export function lateTier(rate: number): number {
   return LATE_BREAKS.filter((limit) => rate >= limit).length;

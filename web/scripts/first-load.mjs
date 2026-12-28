@@ -19,8 +19,10 @@ function follow(key) {
 }
 follow("index.html");
 follow("src/views/MapView.tsx"); // the default view
+// The hero is a srcset. The larger file is what a desktop with a sharp (2x) screen loads; other screens load less.
+const HERO = "wing-1900.avif", HERO_SMALL = "wing-950.avif";
 for (const [key, chunk] of Object.entries(manifest)) {
-  if (/archivo-latin-wdth-normal|b612-mono-latin-(400|700)-normal\.woff2/.test(key)) wanted.add(chunk.file);
+  if (/(anybody-latin-wdth|b612-latin-(400|700)|b612-mono-latin-(400|700))-normal\.woff2$/.test(key) || key.endsWith(HERO)) wanted.add(chunk.file);
 }
 ["data/site.json", "data/airports.json"].forEach((file) => wanted.add(file));
 
@@ -37,10 +39,12 @@ for (const file of wanted) {
     continue;
   }
   const body = readFileSync(path);
-  // woff2 is already compressed, so hosts send it as it is.
-  const size = file.endsWith(".woff2") ? body.length : gzipSync(body, { level: 9 }).length;
+  // Fonts and photos are already compressed, so hosts send them as they are.
+  const size = /\.(woff2|avif)$/.test(file) ? body.length : gzipSync(body, { level: 9 }).length;
   total += size;
   console.log(`${(size / 1000).toFixed(1).padStart(6)} KB  ${file}`);
 }
 console.log(`${(total / 1000).toFixed(1).padStart(6)} KB  total (target ${TARGET_KB} KB)`);
+const small = Object.entries(manifest).find(([key]) => key.endsWith(HERO_SMALL));
+if (small) console.log(`           Phones and standard screens load ${HERO_SMALL} (${(readFileSync(join(dist, small[1].file)).length / 1000).toFixed(1)} KB) in place of ${HERO}.`);
 if (total > TARGET_KB * 1000) process.exitCode = 1;

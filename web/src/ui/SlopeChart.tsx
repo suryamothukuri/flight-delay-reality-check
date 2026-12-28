@@ -42,8 +42,12 @@ function spread(items: { id: string; y: number }[], gap: number, low: number, hi
 export function SlopeChart({ slopes, leftTitle, rightTitle, summary, onSelect }: Props) {
   const [ref, width] = useWidth<HTMLDivElement>();
   const narrow = width < 560;
-  const height = Math.max(260, slopes.length * 38 + 110);
-  const pad = { x: narrow ? 116 : 224, top: 48, bottom: 16 };
+  const height = Math.max(260, slopes.length * 38 + 130);
+  // Room for the longest label, its rate and the leader line, so "AS+HA 20.5%" is never cut off.
+  const longest = Math.max(...slopes.map((slope) => (narrow ? slope.id : slope.name).length));
+  const label = longest * (narrow ? 11 : 9.2) + 78;
+  const title = narrow ? 0 : Math.max(leftTitle.length, rightTitle.length) * 9.5;
+  const pad = { x: Math.ceil(Math.max(label, title)), top: 58, bottom: 30 };
   const all = slopes.flatMap((slope) => [slope.left, slope.right]);
   const [min, max] = [Math.min(...all), Math.max(...all)];
   const y = scaleLinear({ domain: [min, max === min ? min + 0.01 : max], range: [pad.top + 14, height - pad.bottom - 14] });
@@ -57,10 +61,10 @@ export function SlopeChart({ slopes, leftTitle, rightTitle, summary, onSelect }:
       <svg width={width} height={height} role="img" aria-label={summary}>
         <text x={narrow ? 0 : x1} y={18} textAnchor={narrow ? "start" : "end"} className="slope-title">{leftTitle}</text>
         <text x={narrow ? width : x2} y={18} textAnchor={narrow ? "end" : "start"} className="slope-title">{rightTitle}</text>
-        <text x={width / 2} y={pad.top + 2} textAnchor="middle" className="muted">Less often late</text>
-        <text x={width / 2} y={height - 4} textAnchor="middle" className="muted">More often late</text>
-        <line x1={x1} x2={x1} y1={pad.top} y2={height - pad.bottom} className="grid" />
-        <line x1={x2} x2={x2} y1={pad.top} y2={height - pad.bottom} className="grid" />
+        <text x={width / 2} y={pad.top - 12} textAnchor="middle" className="slope-way">Less often late</text>
+        <text x={width / 2} y={height - 8} textAnchor="middle" className="slope-way">More often late</text>
+        <line x1={x1} x2={x1} y1={pad.top} y2={height - pad.bottom} className="slope-axis" />
+        <line x1={x2} x2={x2} y1={pad.top} y2={height - pad.bottom} className="slope-axis" />
         {[...slopes].sort((a, b) => Number(a.strong) - Number(b.strong)).map((slope) => (
           <g key={slope.id} className={slope.strong ? "slope-line strong" : "slope-line"} onClick={() => onSelect(slope.id)}>
             <line className="leader" x1={x1 - 20} x2={x1} y1={left.get(slope.id)} y2={y(slope.left)} />

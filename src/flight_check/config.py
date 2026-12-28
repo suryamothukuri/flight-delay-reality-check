@@ -15,6 +15,7 @@ DATA_DIR = PROJECT_ROOT / "data"
 RAW_DIR = DATA_DIR / "raw"
 PROCESSED_DIR = DATA_DIR / "processed"
 DB_PATH = DATA_DIR / "flight_check.duckdb"
+EXPORTS_DIR = DATA_DIR / "exports"
 
 # Locations below a raw-data directory, shared by the downloader and the loader.
 BTS_SUBDIR = "bts"
@@ -92,6 +93,62 @@ SEVERE_DELAY_MINUTES = 180
 CRS_ELAPSED_MAX_MINUTES = 800
 CRS_IMPLIED_MPH_MAX = 650
 CRS_ROUTE_MEDIAN_MAX_RATIO = 3.0
+
+# Year-over-year comparisons use the months present in both years, so holidays never fall on
+# one side only.
+YOY_YEARS = (2025, 2026)
+YOY_MONTHS = (1, 10)
+
+# Hawaiian is folded into Alaska because BTS files stop separating them on 2026-01-01.
+CARRIER_GROUPS = {"AS": "AS+HA", "HA": "AS+HA"}
+CARRIER_NAMES = {
+    "AA": "American",
+    "AS": "Alaska",
+    "AS+HA": "Alaska + Hawaiian",
+    "B6": "JetBlue",
+    "DL": "Delta",
+    "F9": "Frontier",
+    "G4": "Allegiant",
+    "HA": "Hawaiian",
+    "NK": "Spirit",
+    "UA": "United",
+    "WN": "Southwest",
+    "9E": "Endeavor Air",
+    "C5": "CommuteAir",
+    "G7": "GoJet",
+    "MQ": "Envoy Air",
+    "OH": "PSA Airlines",
+    "OO": "SkyWest",
+    "PT": "Piedmont",
+    "QX": "Horizon Air",
+    "YV": "Mesa",
+    "YX": "Republic",
+    "ZW": "Air Wisconsin",
+}
+
+# A matched gap resting on less than this share of a carrier's flights is not ranked.
+MATCHED_MIN_COVERAGE_PCT = 20.0
+# A head-to-head reversal is only marked stable above these sizes, and if both years agree.
+REVERSAL_MIN_ROUTES = 3
+REVERSAL_MIN_FLIGHTS = 3_000
+REVERSAL_MIN_GAP = 0.005  # half a percentage point, on both sides and in every period
+
+HUB_CURVE_COUNT = 5
+TOP_DESTINATIONS = 10
+PADDING_MIN_FLIGHTS = 1_000  # completed flights per route in each year's window
+PADDING_TOP_ROUTES = 25  # routes per direction of change that get a carrier breakdown
+MAX_EXPORT_FILE_BYTES = 3_000_000
+
+# Aircraft chains. Local clocks jump on DST dates and across the date line, so both are skipped.
+DST_TRANSITION_DATES = (date(2025, 3, 9), date(2025, 11, 2), date(2026, 3, 8))
+DATE_LINE_ISO_COUNTRIES = ("GU", "MP", "AS")
+CHAIN_LEGS = (4, 6)
+CHAIN_MIN_GROUND_MINUTES = 15
+CHAIN_LATEST_START_MINUTE = 10 * 60
+CHAIN_MAX_STEP_MINUTES = 90
+SNOWBALL_MIN_FINAL_DELAY = 60
+SNOWBALL_CHAINS = 4
+RECOVERY_CHAINS = 3
 
 # BTS treats these as domestic; OurAirports gives each territory its own ISO country code.
 DOMESTIC_ISO_COUNTRIES = ("US", "PR", "VI", "GU", "AS", "MP")
@@ -212,7 +269,7 @@ AIRCRAFT_CHAIN_EXCLUSIONS = (
         end=date(2026, 4, 21),
         flights=97_252,
         note=(
-            "Hawaiian aircraft are reported with an AS suffix (N477HA as N477AS), which clashes "
+            "Hawaiian aircraft are reported with an AS suffix in place of HA, which clashes "
             "with real Alaska aircraft, so one tail number can cover two planes. All AS-operated "
             "flights in the window are excluded from single-aircraft chains."
         ),

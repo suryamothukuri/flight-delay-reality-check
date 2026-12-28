@@ -66,6 +66,8 @@ over academic complexity.
   that window from the aircraft chains (`AIRCRAFT_CHAIN_EXCLUSIONS`), but not from other statistics.
 - **Causes:** 180 late flights are `causes_missing`: 179 all-zero (Southwest) and 1 blank (Frontier).
 - **Duplicates:** 0 `Duplicate = 'Y'` rows.
+- **Missing arrival:** one flown flight has no arrival record (`DL` JFK–MVY, `2025-09-06`). It counts
+  as completed and not late, and is left out of `severe_3hr_cancel_rate`.
 - **Schedule padding:** `is_plausible_schedule` drops 80 rows: 58 unusable `CRSElapsedTime` values
   and 22 above 3x the median for that route and direction.
 
@@ -75,11 +77,37 @@ over academic complexity.
    with structural-break markers.
 3. `routes/<ORIGIN>.json` — Chunked by origin airport: per `(dest, carrier, season/month, time_window)`
    aggregates (`n`, `low_sample`, `delay_15_rate`, `severe_3hr_rate`, `cancel_rate`, `p50/p90/p95`
-   arrival delay, 5-cause share breakdown, plus day-of-week × hour risk matrix counts).
+   arrival delay, 5-cause share breakdown), plus `operating_carriers`, a weekday × departure
+   window `heatmap` per route and a weekday × hour `origin_heatmap` per airport (both all-month
+   aggregates; weekday × hour per route would leave 55% of cells under 30 flights).
 4. `domino_chains.json` — Hourly departure late-aircraft propagation curve + curated real anonymized
    single-aircraft day chains (`Tail_Number` sorted chronologically per flight date).
 5. `padding_trends.json` — `CRSElapsedTime` vs. `ActualElapsedTime` distributions and 2025-vs-2026
    schedule-shift stats on high-volume routes.
+
+## Export Rules (Phase 1, `scripts/build_exports.py` → gitignored `data/exports/`)
+- **Build:** the database is opened read-only. Nothing is written unless every reconciliation check
+  passes, and the output folder is swapped as a whole so no stale files remain.
+- **Rates:** `delay_15_rate` and percentiles use completed flights (not cancelled or diverted).
+  `severe_3hr_cancel_rate` leaves out diverted flights. `cancel_rate` uses all flights. DOT counts
+  cancelled and diverted flights as not on time, so its figures differ.
+- **Windows:** year-over-year and padding tables compare January–October 2025 with January–October
+  2026 only. Any gap that uses all of 2025 must be labeled `2025 (12 mo)` vs `2026 (Jan–Oct)`.
+- **Alaska + Hawaiian:** one `AS+HA` group everywhere except the national `monthly` table; never
+  competitors of each other.
+- **Matched gap:** own late rate minus competitors' in shared route × month × departure-window
+  cells, weighted by own completed flights; unranked below 20% coverage. Never add it to a national
+  rate: they describe different flights. Use a 0-centered gap chart nationally, and a slope chart
+  only between real rates.
+- **Head-to-head:** each shared cell weighs `LEAST(n_a, n_b)` on both sides. `stable_reversal` needs
+  3+ routes, 3,000+ matched flights, and opposite gaps of 0.5+ points overall and in both
+  January–October windows. Say "Simpson's paradox" only if the overall loser also wins most shared
+  routes; otherwise "rank reversal after matching".
+- **Hawaii:** flights between the islands (Southwest is the main competitor) drive part of the
+  `AS+HA` gap; `national_rankings.json` metadata gives it with and without them.
+- **Aircraft chains:** 4–6 legs flown as planned by one operator, 15+ ground minutes, no DST-change
+  or date-line days, no tail numbers or exact dates published. Snowball days end 60+ minutes late and
+  at least double the first delay. Broken-route counts use fully operated aircraft-days only.
 
 ## Style & Workflow
 - Python `>=3.11`, strict type hints, concise docstrings, `ruff` clean, `pytest` green.

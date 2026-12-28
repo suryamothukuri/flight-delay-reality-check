@@ -172,7 +172,7 @@ def _insert_sql() -> str:
     )
 
 
-def _metadata_code(column: str) -> str:
+def metadata_code(column: str) -> str:
     """SQL for the code to look up in ``airports``; the stored flight code is left as is."""
     aliases = HISTORICAL_IATA_ALIASES.items()
     branches = " ".join(f"WHEN '{old}' THEN '{new}'" for old, new in aliases)
@@ -209,8 +209,8 @@ def connect(db_path: Path | str) -> duckdb.DuckDBPyConnection:
             d.name AS dest_name, d.municipality AS dest_city, d.iso_region AS dest_region,
             d.latitude_deg AS dest_lat, d.longitude_deg AS dest_lon
         FROM flights AS f
-        LEFT JOIN airports AS o ON o.iata_code = {_metadata_code("f.origin")}
-        LEFT JOIN airports AS d ON d.iata_code = {_metadata_code("f.dest")}"""
+        LEFT JOIN airports AS o ON o.iata_code = {metadata_code("f.origin")}
+        LEFT JOIN airports AS d ON d.iata_code = {metadata_code("f.dest")}"""
     )
     # Keyed by DOT airport ID, so an airport that changed code still counts once.
     con.execute(
@@ -382,7 +382,7 @@ def unmatched_airports(con: duckdb.DuckDBPyConnection) -> list[tuple[str, int]]:
     return con.execute(
         f"""SELECT code, COUNT(*) AS n
         FROM (SELECT origin AS code FROM flights UNION ALL SELECT dest FROM flights)
-        WHERE {_metadata_code("code")} NOT IN (SELECT iata_code FROM airports)
+        WHERE {metadata_code("code")} NOT IN (SELECT iata_code FROM airports)
         GROUP BY code ORDER BY n DESC, code"""
     ).fetchall()
 

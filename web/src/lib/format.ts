@@ -28,3 +28,6 @@ export const minutes = (value: Maybe, digits = 0) =>
   usable(value) ? `${value < 0 ? "−" : ""}${Math.abs(value).toFixed(digits)}` : MISSING;
 
 export const millions = (value: Maybe) => (usable(value) ? `${(value / 1e6).toFixed(1)} million` : MISSING);
+
+/** "5 PM and 7 PM", "a, b and c". */
+export const inWords = (items: readonly string[]) => (items.length < 3 ? items.join(" and ") : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`);

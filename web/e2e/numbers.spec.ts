@@ -1,15 +1,15 @@
 import { expect, test, type Page } from "@playwright/test";
 import { file, pct, rows, settled, sum, whole } from "./helpers";
 
-const readout = (page: Page, name: string) => page.locator(`.strip [data-readout=${name}]`);
+const readout = (page: Page, name: string) => page.locator(`.glance [data-readout=${name}]`);
 
 async function checkReadouts(page: Page, c: Record<string, number>) {
   const severe = c.severe_3hr_cancel_n! - c.cancelled_n!;
-  await expect(readout(page, "late").locator(".flap .sr-only")).toHaveText(pct(c.delayed_15_n! / c.completed_n!));
+  await expect(readout(page, "late").locator(".figure")).toHaveText(pct(c.delayed_15_n! / c.completed_n!));
   await expect(readout(page, "late")).toContainText(whole(c.delayed_15_n!));
-  await expect(readout(page, "severe").locator(".flap .sr-only")).toHaveText(pct(severe / c.completed_n!));
+  await expect(readout(page, "severe").locator(".figure")).toHaveText(pct(severe / c.completed_n!));
   await expect(readout(page, "severe")).toContainText(`${whole(severe)} of completed flights`);
-  await expect(readout(page, "canceled").locator(".flap .sr-only")).toHaveText(pct(c.cancelled_n! / c.n!));
+  await expect(readout(page, "canceled").locator(".figure")).toHaveText(pct(c.cancelled_n! / c.n!));
   await expect(readout(page, "canceled")).toContainText(`plus ${whole(c.diverted_n!)} diverted`);
 }
 const FIELDS = ["n", "completed_n", "delayed_15_n", "severe_3hr_cancel_n", "cancelled_n", "diverted_n"];
@@ -20,7 +20,7 @@ test("national readouts match national_rankings.json", async ({ page }) => {
   await settled(page);
   const national = file("national_rankings.json");
   await checkReadouts(page, national.totals);
-  await expect(page.locator(".strip-title")).toContainText("14,281,621");
+  await expect(page.locator(".hero")).toContainText("14,281,621");
   const overall = rows(national.marketing.overall);
   const minutes = sum(overall, "cause_minutes");
   const shares = await page.locator(".causes-key b").allTextContents();
@@ -63,6 +63,7 @@ for (const [from, to] of [["ORD", "AUS"], ["SJU", "MCO"], ["HNL", "OGG"], ["DFW"
       ...["delay_15_rate", "severe_3hr_cancel_rate", "cancel_rate"].map((name) => (row[name] === null ? "n/a" : pct(Number(row[name])))),
     ]));
     await page.getByRole("tab", { name: "Fair ranking" }).click();
+    await page.getByText(`On ${from}–${to}`, { exact: true }).click();
     await page.getByText("Show the numbers as a table").click();
     const airlines = await page.locator(".data-table tbody tr").evaluateAll((list) => list.map((row) => [...row.children].slice(1, 3).map((cell) => cell.textContent)));
     const byN = [...carriers].sort((a, b) => Number(b.n) - Number(a.n));
@@ -92,8 +93,8 @@ test("the trip line shows July and Friday evenings separately, and the model's o
 test("the estimator matches the fixture and always shows the 2025 caveat", async ({ page }) => {
   await page.goto("/?origin=ATL&dest=LGA&view=risk&month=6&day=4&hour=17&carrier=WN");
   await settled(page);
-  await expect(page.locator("[data-estimate] .sr-only")).toHaveText([pct(0.53844), pct(0.05577)]);
-  await expect(page.locator(".factors li").first()).toContainText("2025 baseline pattern");
+  await expect(page.locator("[data-estimate] .figure")).toHaveText([pct(0.53844), pct(0.05577)]);
+  await expect(page.locator("[data-factor=carrier]")).toContainText("2025 baseline pattern");
   const hint = page.locator(".shift");
   await expect(hint).toContainText("AS+HA Alaska + Hawaiian+6.5−0.4");
   await expect(hint).toContainText("WN Southwest+2.0+7.1");

@@ -61,6 +61,8 @@ export default function Receipts({ onClose }: { onClose(): void }) {
             <dd>From January 1 to April 21, 2026, some tail numbers stand for two planes. The aircraft timelines leave out all <span className="mono">97,252</span> Alaska-operated flights from those dates. Other figures keep them.</dd>
             <dt>Spirit stopped flying</dt>
             <dd>Its last flights are on May 1, 2026. Later flights are absent, not counted as canceled.</dd>
+            <dt>One missing arrival</dt>
+            <dd>A Delta flight from <span className="mono">JFK</span> to <span className="mono">MVY</span> on September 6, 2025 flew but has no arrival record. We count it as completed and not late, and leave it out of the “3+ hours late or canceled” rate.</dd>
           </dl>
         </section>
         <section>
@@ -70,12 +72,19 @@ export default function Receipts({ onClose }: { onClose(): void }) {
             July 2025's weather. It knows nothing about the day's weather, inbound aircraft or air traffic. Its factors
             are associations, not proof of cause.
           </p>
+          <p>
+            It only uses what you know when you book. Everything recorded later is kept out: actual times, delays,
+            causes, cancellations, diversions, and the aircraft's tail number, which is blank only on canceled flights and
+            would give the answer away.
+          </p>
         </section>
         <RefundNote />
         <section>
           <h3>When refunds are due</h3>
           <p>
-            Within 7 business days for credit cards and 20 calendar days for other payments (14 CFR 260.2).
+            <a href="https://www.ecfr.gov/current/title-14/section-260.6">14 CFR 260.6</a> says when an airline owes one.{" "}
+            <a href="https://www.ecfr.gov/current/title-14/section-260.2">14 CFR 260.2</a> sets the deadline: within 7
+            business days for credit cards and 20 calendar days for other payments.
             Whether you qualify depends on your whole itinerary. This data only sees single flights.
           </p>
         </section>

@@ -93,7 +93,7 @@ export function CommandBar({ parser, places, onSearch }: Props) {
         aria-activedescendant={visible && active >= 0 ? `${id}-${active}` : undefined}
         autoComplete="off"
         spellCheck={false}
-        placeholder="Chicago to Austin, Friday evening, July"
+        placeholder="Chicago to Austin, Friday evening"
         value={text}
         onChange={(event) => {
           setText(event.target.value);

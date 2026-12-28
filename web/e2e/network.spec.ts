@@ -4,7 +4,9 @@ import { settled, watch } from "./helpers";
 
 const routeFiles = (paths: string[]) => paths.filter((path) => path.startsWith("data/routes/"));
 
-test("a first visit downloads exactly the files that first-load.mjs adds up", async ({ page }) => {
+test("a first visit downloads exactly the files that first-load.mjs adds up", async ({ browser }) => {
+  // A sharp desktop screen, which picks the larger hero photo.
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 });
   const { paths, problems } = watch(page);
   await page.goto("/");
   await settled(page);
@@ -14,6 +16,18 @@ test("a first visit downloads exactly the files that first-load.mjs adds up", as
   const seen = [...new Set(paths)].filter((path) => path !== "icon.svg").sort();
   expect(seen).toEqual(counted.filter((path) => path !== "icon.svg").sort());
   expect(problems).toEqual([]);
+  await page.close();
+});
+
+test("other screens load only the small hero photo", async ({ browser }) => {
+  for (const [width, deviceScaleFactor] of [[1440, 1], [768, 1], [390, 3]] as const) {
+    const page = await browser.newPage({ viewport: { width, height: 844 }, deviceScaleFactor });
+    const { paths } = watch(page);
+    await page.goto("/");
+    await settled(page);
+    expect(paths.filter((path) => path.endsWith(".avif")).map((path) => path.replace(/-[^-]+$/, "")), `${width}px at ${deviceScaleFactor}x`).toEqual(["assets/wing-950"]);
+    await page.close();
+  }
 });
 
 test("each origin loads one route file, once", async ({ page }) => {

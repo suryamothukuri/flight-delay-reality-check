@@ -1,13 +1,15 @@
+import "./map.css";
 import { useMemo, useState } from "react";
 import type { ViewProps } from "../app/types";
 import { records } from "../exports/table";
-import { LATE_COLORS, LATE_LABELS, lateColor } from "../lib/colors";
+import { LATE_COLORS, LATE_LABELS, lateColor, lateTier } from "../lib/colors";
 import { count, percent } from "../lib/format";
 import { lateRate, sumCounts } from "../lib/rates";
 import { DataTable } from "../ui/DataTable";
+import { Figure } from "../ui/Figure";
 import { Segmented } from "../ui/Segmented";
 import { useWidth } from "../ui/useWidth";
-import { INSET_LINES, placeLabels, project, routePath, STATE_LINES, VIEW_BOX, type XY } from "./map/geometry";
+import { INSET_FRAMES, LAND, placeLabels, project, routePath, STATE_LINES, VIEW_BOX, type XY } from "./map/geometry";
 import { groupBy } from "../lib/groupBy";
 
 interface Mark {
@@ -19,8 +21,13 @@ interface Mark {
   rate: number | null;
   low: boolean;
   path: string | null;
+  /** Line width in screen pixels, so routes stay visible on a phone. */
   width: number;
+  /** One of the 15 busiest routes. The others are drawn fainter. */
+  main: boolean;
 }
+
+const LIST_ROWS = 10;
 
 type Sort = "busiest" | "latest";
 
@@ -53,14 +60,14 @@ export default function MapView({ airports, hub, route, dest, go }: ViewProps) {
         const at = project(item);
         return at ? [{
           id: item.iata, city: item.municipality, at, r: 3 + 8 * Math.sqrt(item.departures_n / most), n: item.departures_n,
-          rate: item.delay_15_rate, low: false, path: null, width: 0,
+          rate: item.delay_15_rate, low: false, path: null, width: 0, main: true,
         }] : [];
       });
     }
     const byDest = groupBy(records(route.carriers), (row) => row.dest_id);
     const rows = [...records(route.destinations)].sort((a, b) => b.n - a.n);
     const most = rows[0]?.n ?? 1;
-    return rows.flatMap((row) => {
+    return rows.flatMap((row, i) => {
       const place = labels.get(row.dest_id);
       const at = place && project(place);
       if (!at) return [];
@@ -68,7 +75,7 @@ export default function MapView({ airports, hub, route, dest, go }: ViewProps) {
       const share = Math.sqrt(row.n / most);
       return [{
         id: row.iata, city: row.municipality, at, r: 1.8 + 3.4 * share, n: row.n, rate: lateRate(totals), low: totals.n < 30,
-        path: routePath(hub, place), width: 0.6 + 4 * share,
+        path: routePath(hub, place), width: 1 + 3 * share, main: i < 15,
       }];
     });
   }, [airports, labels, hub, route]);
@@ -78,13 +85,12 @@ export default function MapView({ airports, hub, route, dest, go }: ViewProps) {
     // The selected route is labeled first, and nothing may cover the origin's own label.
     sized.sort((a, b) => Number(b.id === dest?.iata) - Number(a.id === dest?.iata));
     const at = hub && project(hub);
-    const [half, high] = [14 * zoom, 14 * zoom];
-    const lift = 11 * Math.sqrt(zoom);
-    return placeLabels(sized, 12 * zoom, Math.round((hub ? 26 : 50) / zoom), at ? [[at[0] - half, at[1] - lift - high, at[0] + half, at[1] + 6]] : []);
+    const half = 17 * zoom;
+    const lift = 6 * Math.sqrt(zoom) + 22 * zoom;
+    return placeLabels(sized, 12 * zoom, Math.round((hub ? 26 : 50) / zoom), at ? [[at[0] - half, at[1] - lift, at[0] + half, at[1] + 6]] : []);
   }, [marks, hub, dest, zoom]);
   const radius = (mark: Mark) => mark.r * Math.sqrt(zoom);
   const type = { fontSize: 12 * zoom, strokeWidth: 3 * zoom };
-  const strong = { fontSize: 14 * zoom, strokeWidth: 3 * zoom };
   const focus = marks.find((mark) => mark.id === (hover ?? dest?.iata));
   const shown = [...marks]
     .filter((mark) => sort === "busiest" || !mark.low)
@@ -95,8 +101,49 @@ export default function MapView({ airports, hub, route, dest, go }: ViewProps) {
     ? `Map of ${marks.length} nonstop routes from ${hub.iata}. Line width shows flights, color shows the share arriving 15+ minutes late.`
     : "Map of the 50 busiest U.S. airports. Dot size shows departures, color shows the share of departures arriving 15+ minutes late.";
 
+  // The list bars start at 0% and end at the highest rate that has enough flights behind it.
+  const top = Math.max(...marks.map((mark) => (mark.low ? 0 : (mark.rate ?? 0))), 0.01);
+  const lead = focus ?? (hub ? null : shown[0]);
+  const headline = lead
+    ? { rate: lead.rate, n: lead.n, low: lead.low, of: hub ? `${hub.iata} to ${lead.id} flights` : `flights from ${lead.city} (${lead.id})` }
+    : hub && route && { rate: lateRate(sumCounts(records(route.carriers))), n: hub.departures_n, low: false, of: `flights from ${hub.municipality}` };
+  const pill = (id: string, x: number, y: number) => {
+    const [w, h] = [31 * zoom, 18 * zoom];
+    return (
+      <g key={`pill-${id}`} className="pill">
+        <rect x={x - w / 2} y={y - h / 2} width={w} height={h} rx={6 * zoom} />
+        <text x={x} y={y + 4.4 * zoom} textAnchor="middle" style={{ fontSize: 12 * zoom }}>{id}</text>
+      </g>
+    );
+  };
+  const focusLabel = focus && placed.find((label) => label.id === focus.id);
+  const focusPill = () => {
+    if (!focus) return null;
+    const half = 15.5 * zoom;
+    if (!focusLabel) return pill(focus.id, focus.at[0], focus.at[1] - radius(focus) - 13 * zoom);
+    const x = focusLabel.anchor === "start" ? focusLabel.x + half : focusLabel.anchor === "end" ? focusLabel.x - half : focusLabel.x;
+    return pill(focus.id, x, focusLabel.y - 4.4 * zoom);
+  };
+  const arc = (mark: Mark) => {
+    const picked = focus === mark;
+    const color = mark.low ? "var(--control)" : lateColor(mark.rate);
+    // The two palest colors fade into white land and blue sky, so a thin navy edge holds them.
+    const pale = !mark.low && mark.rate !== null && lateTier(mark.rate) < 2;
+    const width = picked ? mark.width + 1.5 : mark.width;
+    const kind = ["arc", picked && "picked", focus && !picked && "dim", !mark.main && !picked && "minor"].filter(Boolean).join(" ");
+    return mark.path && (
+      <g key={mark.id} className={kind} onPointerEnter={() => setHover(mark.id)} onClick={() => choose(mark.id)}>
+        <path d={mark.path} className="hit" />
+        {picked && <path d={mark.path} className="casing" strokeWidth={width + 8} />}
+        {pale && <path d={mark.path} className="edge" strokeWidth={width + 1.4} />}
+        <path d={mark.path} stroke={color} strokeWidth={width} strokeDasharray={mark.low ? "3 4" : undefined} />
+      </g>
+    );
+  };
+
   return (
     <div className="map-view">
+      <h2>{hub ? `Where delays hit from ${hub.municipality}` : "Where delays hit across the country"}</h2>
       <div className="map" ref={ref}>
         <svg
           viewBox={`${VIEW_BOX.x} ${VIEW_BOX.y} ${VIEW_BOX.width} ${VIEW_BOX.height}`}
@@ -104,20 +151,12 @@ export default function MapView({ airports, hub, route, dest, go }: ViewProps) {
           aria-label={summary}
           onPointerLeave={() => setHover(null)}
         >
-          <path d={STATE_LINES} className="land" />
-          <path d={INSET_LINES} className="inset" />
+          <path d={LAND} className="land" />
+          <path d={STATE_LINES} className="states" />
+          <path d={INSET_FRAMES} className="inset" />
           {!hub && <path d={network} className="network" />}
-          {[...marks].reverse().map((mark) => mark.path && (
-            <g key={mark.id} className={focus && focus !== mark ? "arc dim" : "arc"} onPointerEnter={() => setHover(mark.id)} onClick={() => choose(mark.id)}>
-              <path d={mark.path} className="hit" />
-              <path
-                d={mark.path}
-                stroke={mark.low ? "var(--control)" : lateColor(mark.rate)}
-                strokeWidth={focus === mark ? mark.width + 1.5 : mark.width}
-                strokeDasharray={mark.low ? "2 3" : undefined}
-              />
-            </g>
-          ))}
+          {[...marks].reverse().filter((mark) => mark !== focus).map(arc)}
+          {focus && arc(focus)}
           {marks.map((mark) => (
             <g key={mark.id} className={focus && focus !== mark && hub ? "dot-mark dim" : "dot-mark"} onPointerEnter={() => setHover(mark.id)} onClick={() => choose(mark.id)}>
               <circle cx={mark.at[0]} cy={mark.at[1]} r={Math.max(radius(mark), 8 * zoom)} className="hit" />
@@ -125,35 +164,36 @@ export default function MapView({ airports, hub, route, dest, go }: ViewProps) {
             </g>
           ))}
           {hubAt && <circle cx={hubAt[0]} cy={hubAt[1]} r={6 * Math.sqrt(zoom)} className="hub-dot" />}
-          {placed.map((label) => (
-            <text key={label.id} style={type} x={label.x} y={label.y} textAnchor={label.anchor} className={focus && hub && focus.id !== label.id ? "code-label dim" : "code-label"}>
+          {placed.map((label) => label.id !== focus?.id && (
+            <text key={label.id} style={type} x={label.x} y={label.y} textAnchor={label.anchor} className={focus && hub ? "code-label dim" : "code-label"}>
               {label.id}
             </text>
           ))}
-          {hubAt && hub && <text x={hubAt[0]} y={hubAt[1] - 11 * Math.sqrt(zoom)} style={strong} textAnchor="middle" className="code-label strong">{hub.iata}</text>}
-          {focus && !placed.some((label) => label.id === focus.id) && (
-            <text x={focus.at[0]} y={focus.at[1] - radius(focus) - 5} style={strong} textAnchor="middle" className="code-label strong">{focus.id}</text>
-          )}
+          {hubAt && hub && pill(hub.iata, hubAt[0], hubAt[1] - 6 * Math.sqrt(zoom) - 12 * zoom)}
+          {focusPill()}
         </svg>
-        <div className="map-foot">
-          <ul className="legend" aria-label="Share of flights 15+ minutes late">
-            {LATE_COLORS.map((color, i) => <li key={color}><i style={{ background: color }} aria-hidden="true" />{LATE_LABELS[i]}</li>)}
-          </ul>
-          <p aria-live="polite">
-            {focus ? (
-              <><b className="mono">{hub ? `${hub.iata}–${focus.id}` : focus.id}</b> {focus.city}, <b className="mono">{percent(focus.rate)}</b> late, {count(focus.n)} flights</>
-            ) : hub ? "Pick a route to see it in full." : "Pick an airport to see its routes."}
-          </p>
-        </div>
+        <ul className="legend" aria-label="Share of flights 15+ minutes late">
+          {LATE_COLORS.map((color, i) => <li key={color}><i style={{ background: color }} aria-hidden="true" />{LATE_LABELS[i]}</li>)}
+          {marks.some((mark) => mark.low) && <li><i className="few" aria-hidden="true" />under 30 flights</li>}
+        </ul>
+        {hub && marks.length > 15 && <p className="note">Fainter lines are routes outside the 15 busiest.</p>}
       </div>
-      <aside className="map-list">
+      <aside className="map-list card">
+        {headline && (
+          <p className="map-headline" aria-live="polite">
+            <Figure text={percent(headline.rate)} />
+            <span>of {headline.of} land 15+ minutes late</span>{" "}
+            <small>{count(headline.n)} {headline.n === 1 ? "flight" : "flights"}{headline.low && ", too few to trust"}</small>
+          </p>
+        )}
         <Segmented
           label="Order"
           options={[{ value: "busiest", label: "Busiest" }, { value: "latest", label: "Most often late" }]}
           value={sort}
           onChange={setSort}
         />
-        <ol>
+        {/* A new list starts at its first row. Without the key, the browser follows an airport from the old list down the new one. */}
+        <ol key={`${hub && route ? hub.iata : "all"} ${sort}`}>
           {shown.map((mark) => (
             <li key={mark.id}>
               <button
@@ -165,13 +205,18 @@ export default function MapView({ airports, hub, route, dest, go }: ViewProps) {
               >
                 <b className="mono">{mark.id}</b>
                 <span>{mark.city}</span>
-                <i style={{ background: mark.low ? "var(--control)" : lateColor(mark.rate) }} aria-hidden="true" />
+                <span className="mini" aria-hidden="true">
+                  {!mark.low && <i style={{ width: `${((mark.rate ?? 0) / top) * 100}%`, background: lateColor(mark.rate) }} />}
+                </span>
                 <span className="mono">{percent(mark.rate)}</span>
               </button>
             </li>
           ))}
         </ol>
-        {sort === "latest" && hub && <p className="note">Routes under 30 flights are left out.</p>}
+        <p className="note">
+          {shown.length > LIST_ROWS && `Scroll for all ${shown.length}. `}Bars start at 0%.
+          {hub && (sort === "latest" ? " Routes under 30 flights are left out." : marks.some((mark) => mark.low) && " Routes under 30 flights have no bar.")}
+        </p>
       </aside>
       <DataTable
         caption={hub ? `Nonstop routes from ${hub.iata}` : "The 50 busiest airports"}

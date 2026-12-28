@@ -1,6 +1,6 @@
 import { geoAlbersUsaTerritories } from "d3-composite-projections";
 import { geoInterpolate, geoPath } from "d3-geo";
-import { mesh } from "topojson-client";
+import { merge, mesh } from "topojson-client";
 import type { GeometryCollection, Topology } from "topojson-specification";
 import states from "us-atlas/states-10m.json";
 
@@ -11,8 +11,12 @@ const projection = geoAlbersUsaTerritories().scale(1070).translate([480, 250]);
 const topology = states as unknown as Topology<{ states: GeometryCollection }>;
 const draw = geoPath(projection);
 
-export const STATE_LINES = draw(mesh(topology, topology.objects.states)) ?? "";
-export const INSET_LINES = projection.getCompositionBorders();
+type States = Parameters<typeof merge>[1];
+export const LAND = draw(merge(topology, topology.objects.states.geometries as States)) ?? "";
+/** Borders between states only. The white land against the sky already draws the coast. */
+export const STATE_LINES = draw(mesh(topology, topology.objects.states, (a, b) => a !== b)) ?? "";
+/** One closed frame around each of Alaska, Hawaii, Puerto Rico, Guam and American Samoa. */
+export const INSET_FRAMES = projection.getCompositionBorders();
 
 export interface GeoPlace {
   lat: number;

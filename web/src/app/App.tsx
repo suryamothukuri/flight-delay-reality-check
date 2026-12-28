@@ -11,9 +11,12 @@ import { CauseBar } from "../ui/CauseBar";
 import { CommandBar } from "../ui/CommandBar";
 import { DetailDrawer } from "../ui/DetailDrawer";
 import { Status } from "../ui/Status";
+import { Banner, Hero } from "./Hero";
 import { InboundNotice } from "./InboundNotice";
 import { Readouts } from "./Readouts";
-import { TripLine } from "./TripLine";
+import { isDated, TripLine } from "./TripLine";
+import { TripSummary } from "./TripSummary";
+import { sameEnds } from "./trip";
 import type { Detail, ViewProps } from "./types";
 import { navigate, useUrlState, VIEWS, type ViewId } from "./urlState";
 
@@ -73,6 +76,7 @@ function Tabs({ view }: { view: ViewId }) {
           id={`tab-${item.id}`}
           aria-selected={item.id === view}
           aria-controls="view"
+          data-band={item.id}
           tabIndex={item.id === view ? 0 : -1}
           onClick={() => navigate({ view: item.id })}
         >
@@ -95,7 +99,7 @@ function SearchNote({ query, places }: { query: ParsedQuery; places: PlaceIndex 
         <span key={slot}>
           Showing {place.iata} for {city}. Switch to{" "}
           {place.alternatives.slice(0, 3).map((iata) => (
-            <button key={iata} type="button" className="link mono" onClick={() => navigate({ [slot]: iata })}>{iata}</button>
+            <button key={iata} type="button" className="link" onClick={() => navigate({ [slot]: iata })}>{iata}</button>
           ))}
         </span>,
       );
@@ -161,37 +165,42 @@ function Ready({ site, airports }: { site: SiteFile; airports: AirportsFile }) {
 
   const View = VIEW_COMPONENTS[url.view];
   const noService = hub && route && url.dest && !dest;
+  const covered = !(url.origin || url.dest) || hub;
+  const note = noteFits && <SearchNote query={lastSearch} places={places} />;
   return (
     <>
-      <header className="top">
-        <a
-          className="wordmark"
-          href="./"
-          onClick={(event) => {
-            if (event.metaKey || event.ctrlKey || event.shiftKey) return;
-            event.preventDefault();
-            navigate({ origin: null, dest: null, view: "map", month: null, weekday: null, window: null, hour: null, carrier: null });
-          }}
-        >
-          Flight-Delay Reality Check
-        </a>
-        <CommandBar parser={parser} places={places} onSearch={search} />
-        <button type="button" className="quiet" onClick={() => setReceipts(true)}>Receipts and caveats</button>
-      </header>
-      {noteFits && <SearchNote query={lastSearch} places={places} />}
-      <main>
-        {(url.origin || url.dest) && !hub ? (
-          <InboundNotice airports={airports} origin={originAirport} dest={destAirport} url={url} />
-        ) : (
-          <>
-            <section className="strip" aria-label="At a glance">
-              <div className="strip-title">
-                <h1>{title}</h1>
+      <div className="page">
+        <Banner />
+        <header className="top">
+          <a
+            className="wordmark"
+            href="./"
+            onClick={(event) => {
+              if (event.metaKey || event.ctrlKey || event.shiftKey) return;
+              event.preventDefault();
+              navigate({ origin: null, dest: null, view: "map", month: null, weekday: null, window: null, hour: null, carrier: null });
+            }}
+          >
+            <svg viewBox="0 0 22 32" width="22" height="32" aria-hidden="true">
+              <rect width="22" height="32" rx="9" fill="#ffffff" />
+              <path d="M4 17v-6a7 7 0 0 1 14 0v6z" fill="#1c4f93" />
+            </svg>
+            Flight-Delay Reality Check
+          </a>
+          <CommandBar parser={parser} places={places} onSearch={search} />
+          <button type="button" className="link" onClick={() => setReceipts(true)}>Receipts and caveats</button>
+        </header>
+        <main>
+          {!covered ? (
+            <InboundNotice airports={airports} origin={originAirport} dest={destAirport} url={url} note={note} />
+          ) : (
+            <>
+              <Hero title={title} note={note}>
                 {hub ? (
                   <p>
-                    <b className="mono">{dest ? `${hub.iata}–${dest.iata}` : hub.iata}</b>
-                    {scope && <span><span className="mono">{count(scope.counts.n)}</span> flights, January 2025 to October 2026</span>}
-                    {dest && <span><span className="mono">{count(dest.distance)}</span> miles</span>}
+                    <b>{dest ? `${hub.iata}–${dest.iata}` : hub.iata}</b>
+                    {scope && <span>{count(scope.counts.n)} {scope.counts.n === 1 ? "flight" : "flights"}, January 2025 to October 2026</span>}
+                    {dest && <span>{count(dest.distance)} miles</span>}
                     <button type="button" className="link" onClick={() => setDetail({ kind: "route" })}>Details</button>
                     <button type="button" className="link" onClick={() => navigate(dest ? { dest: null } : { origin: null, dest: null })}>
                       {dest ? `All of ${hub.iata}` : "All airports"}
@@ -200,36 +209,43 @@ function Ready({ site, airports }: { site: SiteFile; airports: AirportsFile }) {
                 ) : (
                   <p>
                     <span>
-                      <span className="mono">{count(site.totals.total_flights)}</span> U.S. domestic flights, January 2025 to October
-                      2026. Airlines blamed themselves for <span className="mono">{percent(site.causes.carrier_share, 0)}</span> of delay minutes.
+                      {count(site.totals.total_flights)} U.S. domestic flights, January 2025 to October 2026. Airlines blamed
+                      themselves for {percent(site.causes.carrier_share, 0)} of delay minutes.
                     </span>
                   </p>
                 )}
+              </Hero>
+              <section className={route && isDated(url) ? "glance card dated" : "glance card"} aria-label="At a glance">
                 {noService && (
                   <p className="note">
-                    {destAirport ? `No nonstop flights from ${hub.iata} to ${destAirport.municipality} (${destAirport.iata}) in this data.` : `We don't know an airport called ${url.dest}.`}
+                    {sameEnds(hub, url) ? `Both ends of this trip are ${hub.iata}. Choose a different destination. Until then, this shows all departures from ${hub.municipality}.` : destAirport ? `No nonstop flights from ${hub.iata} to ${destAirport.municipality} (${destAirport.iata}) in this data.` : `We don't know an airport called ${url.dest}.`}
                   </p>
                 )}
-              </div>
-              {scope ? <Readouts counts={scope.counts} /> : <Status file={routeFile} name={`routes/${hub!.iata}.json`} what={`Flights from ${hub!.iata}`} />}
-            </section>
-            {route && <TripLine route={route} hub={hub!} dest={dest} url={url} go={navigate} />}
-            {scope && <CauseBar causes={scope.causes} missing={scope.missing} />}
-          </>
-        )}
-        <Tabs view={url.view} />
-        <div id="view" role="tabpanel" aria-labelledby={`tab-${url.view}`} className="view">
-          <ViewBoundary key={url.view}>
-            <Suspense fallback={<p className="status" role="status">Loading view</p>}>
-              <View airports={airports} places={places} hub={hub} route={route} dest={dest} url={url} go={navigate} open={setDetail} />
-            </Suspense>
-          </ViewBoundary>
-        </div>
-      </main>
+                {route && scope && <TripSummary route={route} hub={hub!} dest={dest} url={url} counts={scope.counts} causes={scope.causes} window={airports.metadata.data_window} />}
+                {scope ? <Readouts counts={scope.counts} /> : <Status file={routeFile} name={`routes/${hub!.iata}.json`} what={`Flights from ${hub!.iata}`} />}
+                {route && <TripLine route={route} hub={hub!} dest={dest} url={url} go={navigate} />}
+                {scope && <CauseBar causes={scope.causes} missing={scope.missing} />}
+              </section>
+            </>
+          )}
+          <Tabs view={url.view} />
+          <div id="view" role="tabpanel" aria-labelledby={`tab-${url.view}`} className="view" data-band={url.view}>
+            <ViewBoundary key={url.view}>
+              <Suspense fallback={<p className="status" role="status">Loading view</p>}>
+                <View airports={airports} places={places} hub={hub} route={route} dest={dest} url={url} go={navigate} open={setDetail} />
+              </Suspense>
+            </ViewBoundary>
+          </div>
+        </main>
+      </div>
       <footer>
         <p>
           Data: U.S. DOT Bureau of Transportation Statistics and OurAirports, both public domain. Not affiliated with
           or endorsed by DOT.
+        </p>
+        <p>
+          Photos: <a href="https://wordpress.org/photos/photo/53767ef92a/">wing</a> by Georg Kevin Paquet,{" "}
+          <a href="https://wordpress.org/photos/photo/46269e2478/">dusk</a> by Robert Quesada Borbon, CC0.
         </p>
       </footer>
       {detail && <DetailDrawer detail={detail} airports={airports} hub={hub} route={route} dest={dest} onClose={() => setDetail(null)} />}

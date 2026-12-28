@@ -1,0 +1,74 @@
+:root {
+  --navy: #1a1446;
+  --sky: #7cc4f2;
+  --yellow: #ffc629;
+  --red: #c92c14;
+
+  /* Reported causes: fills and swatches only, never text. */
+  --cause-carrier: #c92c14;
+  --cause-late-aircraft: #4a3fbf;
+  --cause-nas: #2b93d9;
+  --cause-weather: #b97f00;
+  --cause-security: #7d7899;
+
+  --display: "Anybody", "Arial Black", system-ui, sans-serif;
+  --sans: "B612", system-ui, sans-serif;
+  --mono: "Flight Mono", "B612", ui-monospace, monospace;
+  /* Everything lines up on one 1152 px column. */
+  --gutter: max(clamp(14px, 4vw, 48px), calc((100% - 1152px) / 2));
+  color-scheme: light;
+}
+
+/* A white surface: the page itself, cards, lists and panels, on top of any band. */
+:root, .card, .sheet, [role="listbox"], .picker > button, .table-scroll, .canvas {
+  --panel: #ffffff;
+  --ink: #1a1446;
+  --on-ink: #ffffff;
+  --muted: #4a446f;
+  --line: #d3dce8;
+  --control: #7d7899;
+  --raised: #e4f1fb;
+  --ground: #f1f3f7;
+  --pill: #e6edf4;
+  --worse: #b02410;
+  --better: #1a1446;
+}
+
+/* One poster color per view. The views only use the names above. */
+[data-band="map"] { --panel: #7cc4f2; --muted: #352e63; --line: #5aa5d6; --control: #2a6391; --raised: #a9d9f7; --ground: #a9d9f7; --pill: #a9d9f7; }
+[data-band="ranking"] {
+  --panel: #1a1446; --ink: #ffffff; --on-ink: #1a1446; --muted: #c2bfdb; --line: #453e86; --control: #8f8ab0;
+  --raised: #2a2360; --ground: #2a2360; --pill: #342c72; --worse: #ffc629; --better: #a9d9f7;
+}
+[data-band="domino"] { --panel: #e9e7f7; --line: #c9c4e6; --raised: #dad6f1; --ground: #dad6f1; --pill: #ffffff; }
+[data-band="timing"] { --panel: #dceffb; --line: #b2d1e7; --control: #4f7da0; --raised: #c5e2f5; --ground: #c5e2f5; --pill: #bcdef4; }
+[data-band="schedule"] {
+  --panel: #0b4a86; --ink: #ffffff; --on-ink: #0b4a86; --muted: #c9def0; --line: #2f6ca6; --control: #7fa6cc;
+  --raised: #0e5aa3; --ground: #08376a; --pill: #08376a; --worse: #ffc629; --better: #a9d9f7;
+}
+[data-band="risk"] { --panel: #ffc629; --muted: #352e63; --line: #d9a92e; --control: #7d5f12; --raised: #ffe08a; --ground: #ffe08a; --pill: #ffe08a; }
+
+* { box-sizing: border-box; }
+html { background: var(--panel); }
+body { margin: 0; color: var(--ink); font: 400 16px/1.5 var(--sans); }
+h1, h2, h3, p, ul, ol, dl, dd, figure, fieldset { margin: 0; padding: 0; border: 0; }
+ul, ol { list-style: none; }
+h1, h2, h3, .wordmark, .figure { font-family: var(--display); font-stretch: 140%; font-weight: 800; line-height: 1.08; }
+h1, h2, h3 { text-wrap: balance; overflow-wrap: break-word; }
+h2 { font-size: clamp(26px, 3.4vw, 46px); }
+h3 { font-size: 20px; font-stretch: 130%; line-height: 1.2; }
+small { font-size: 14px; color: var(--muted); }
+a { color: inherit; text-underline-offset: 3px; }
+.mono { font-family: var(--mono); font-variant-numeric: tabular-nums; font-size: 0.94em; }
+.note { color: var(--muted); font-size: 15px; max-width: 78ch; }
+.sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
+
+@media (max-width: 600px) {
+  body { font-size: 15px; }
+  h1, h2, h3 { font-stretch: 110%; }
+  h3 { font-size: 18px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}

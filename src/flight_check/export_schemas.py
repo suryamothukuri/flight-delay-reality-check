@@ -309,16 +309,23 @@ class HubCurves(Table):
 
 
 class ChainLeg(Strict):
-    """One flight of an aircraft's day. Times are local to each airport."""
+    """One flight of an aircraft's day. Times are local to each airport.
+
+    Ground minutes are the turn before this leg: planned (scheduled arrival to scheduled
+    departure) and actual. Both are null on the first leg.
+    """
 
     leg: int
     origin: str
     dest: str
     crs_dep: str
     crs_arr: str
+    actual_dep: str
+    actual_arr: str
     dep_delay: int
     arr_delay: int
     late_aircraft_delay: int
+    sched_ground_minutes_before: int | None
     ground_minutes_before: int | None
 
 

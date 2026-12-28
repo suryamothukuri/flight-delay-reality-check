@@ -109,9 +109,11 @@ over academic complexity.
   `airport_head_to_head` have one row per labeled window; compare years with the Jan–Oct rows only.
 - **Hawaii:** flights between the islands (Southwest is the main competitor) drive part of the
   `AS+HA` gap; `national_rankings.json` metadata gives it with and without them.
-- **Aircraft chains:** 4–6 legs flown as planned by one operator, 15+ ground minutes, no DST-change
-  or date-line days, no tail numbers or exact dates published. Snowball days end 60+ minutes late and
-  at least double the first delay. Broken-route counts use fully operated aircraft-days only.
+- **Aircraft chains:** 4–6 legs flown as planned by one operator, 15+ actual and 20+ scheduled
+  ground minutes (a shorter scheduled turn means an aircraft swap), no DST-change or date-line days,
+  no tail numbers or exact dates published. On every leg, late-aircraft minutes are at most the
+  previous arrival delay (0 if on time or early, and 0 on leg 1): more came from another plane.
+  Snowball days end 60+ minutes late and at least double the first delay. Broken-route counts use fully operated aircraft-days only.
 
 ## Modeling Rules (Phase 2, `scripts/train_models.py`)
 - **Scope and split:** Top 50 origins to any destination; train on 2025, test once on Jan–Oct 2026.

@@ -239,15 +239,21 @@ def test_small_airport_pairs_are_left_out(con: Con) -> None:
 # --- Aircraft chains ---
 def leg(
     route: str, crs: str, dep_delay: int, arr: str, delay: int, day: str = "2025-05-14",
-    tail: str = "N1TEST", **fields: str,
+    tail: str = "N1TEST", inherited: int = 0, **fields: str,
 ) -> Row:  # fmt: skip
-    """One leg; the departure clock follows from the schedule and delay."""
-    minute = (int(crs[:2]) * 60 + int(crs[2:]) + dep_delay) % 1440
-    clock = f"{minute // 60:02d}{minute % 60:02d}"
-    late = (0, 0, 0, 0, delay)
+    """One leg; actual departure and scheduled arrival follow from the other clock and delay.
+
+    ``inherited`` minutes go to the late inbound aircraft and the rest to the carrier.
+    """
+
+    def shift(hhmm: str, minutes: int) -> str:
+        total = (int(hhmm[:2]) * 60 + int(hhmm[2:]) + minutes) % 1440
+        return f"{total // 60:02d}{total % 60:02d}" if total else "2400"
+
+    late = (delay - inherited, 0, 0, 0, inherited)
     return flight(day=day, route=route, delay=delay, causes=late, **fields) | {
-        "Tail_Number": tail, "CRSDepTime": crs, "DepTime": "2400" if minute == 0 else clock,
-        "DepDelay": f"{dep_delay}.00", "ArrTime": arr,
+        "Tail_Number": tail, "CRSDepTime": crs, "DepTime": shift(crs, dep_delay),
+        "DepDelay": f"{dep_delay}.00", "ArrTime": arr, "CRSArrTime": shift(arr, -delay),
     }  # fmt: skip
 
 
@@ -259,18 +265,27 @@ def day_flags(con: Con) -> dict[str, object]:
     return dict(zip(names, row, strict=True))
 
 
-def snowball(**kwargs: str) -> list[Row]:
+def snowball(inherited: Sequence[int] = (0, 20, 50, 80), **kwargs: str) -> list[Row]:
     return [
-        leg("ATL-ORD", "0700", 20, "0820", 20, **kwargs),
-        leg("ORD-ATL", "0830", 50, "1220", 50, **kwargs),
-        leg("ATL-ORD", "1230", 80, "1450", 80, **kwargs),
-        leg("ORD-SJU", "1500", 120, "2330", 120, **kwargs),
+        leg("ATL-ORD", "0700", 20, "0820", 20, inherited=inherited[0], **kwargs),
+        leg("ORD-ATL", "0830", 50, "1220", 50, inherited=inherited[1], **kwargs),
+        leg("ATL-ORD", "1230", 80, "1450", 80, inherited=inherited[2], **kwargs),
+        leg("ORD-SJU", "1500", 120, "2330", 120, inherited=inherited[3], **kwargs),
     ]
 
 
-def ground_minutes(con: Con) -> list[int | None]:
+def recovery(inherited: Sequence[int] = (0, 30, 0, 0)) -> list[Row]:
+    return [
+        leg("ATL-ORD", "0700", 60, "0900", 60, inherited=inherited[0]),
+        leg("ORD-ATL", "0930", 30, "1300", 30, inherited=inherited[1]),
+        leg("ATL-ORD", "1400", 10, "1510", 10),
+        leg("ORD-ATL", "1600", 0, "1850", -5),
+    ]
+
+
+def ground_minutes(con: Con, column: str = "ground_minutes") -> list[int | None]:
     exports.create_aircraft_days(con)
-    rows = con.execute("SELECT ground_minutes FROM legs ORDER BY leg").fetchall()
+    rows = con.execute(f"SELECT {column} FROM legs ORDER BY leg").fetchall()
     return [row[0] for row in rows]
 
 
@@ -298,6 +313,28 @@ def test_ground_time_across_midnight_and_time_zones(
     assert (flags["broken"], flags["negative_ground"], flags["clock_mismatch"]) == (False,) * 3
 
 
+@pytest.mark.parametrize(
+    ("first", "second", "expected"),
+    [
+        # Scheduled to land at 2400 and leave at 00:45 on the next day's clock.
+        (("ATL-ORD", "2200", 0, "2400", 0), ("ORD-ATL", "2350", 55, "0345", 55), -10),
+        # Red-eye: scheduled 23:00 to 05:00 the next day, so 23:50 the same evening is no turn.
+        (("SJU-ATL", "2300", 0, "0500", 0), ("ATL-ORD", "2350", 370, "0700", 370), -310),
+        # Scheduled to leave at 2400, which is midnight at the end of the flight date.
+        (("ATL-ORD", "2130", 0, "2320", 0), ("ORD-ATL", "2400", 5, "0305", 5), 40),
+        # Late arrival past midnight does not move the scheduled arrival of 23:20.
+        (("ATL-ORD", "2130", 60, "0020", 60), ("ORD-ATL", "2355", 65, "0405", 65), 35),
+        # Westbound into an earlier time zone: scheduled to land "before" it left.
+        (("ATL-ORD", "1000", 0, "0955", 0), ("ORD-ATL", "1030", 0, "1330", 0), 35),
+    ],
+)
+def test_scheduled_turn_across_midnight_and_time_zones(
+    load_rows: LoadRows, first: tuple, second: tuple, expected: int
+) -> None:
+    con = load_rows([leg(*first), leg(*second)])
+    assert ground_minutes(con, "sched_ground_minutes") == [None, expected]
+
+
 def test_broken_and_impossible_days_are_marked(load_rows: LoadRows) -> None:
     con = load_rows([leg("ATL-ORD", "0700", 0, "0800", 0), leg("SJU-ATL", "0900", 0, "1200", 0)])
     assert day_flags(con)["broken"] is True
@@ -320,21 +357,96 @@ def test_snowball_day_is_published_without_its_tail_number(load_rows: LoadRows) 
     assert (chain.id, chain.kind, chain.weekday) == ("CHAIN-01", "snowball", "Wednesday")
     assert [item.arr_delay for item in chain.legs] == [20, 50, 80, 120]
     assert [item.ground_minutes_before for item in chain.legs] == [None, 60, 90, 130]
+    assert [item.sched_ground_minutes_before for item in chain.legs] == [None, 30, 60, 90]
+    assert (chain.legs[1].crs_dep, chain.legs[1].actual_dep) == ("08:30", "09:20")
+    assert (chain.legs[1].crs_arr, chain.legs[1].actual_arr) == ("11:30", "12:20")
+    assert "aircraft swaps" in domino.metadata["chain_rules"]["scheduled_ground_time"]
     text = domino.model_dump_json()
     assert "N1TEST" not in text
     assert "2025-05-14" not in text
 
 
 def test_recovery_day(load_rows: LoadRows) -> None:
-    con = load_rows(
-        [
-            leg("ATL-ORD", "0700", 60, "0900", 60),
-            leg("ORD-ATL", "0930", 30, "1300", 30),
-            leg("ATL-ORD", "1400", 10, "1510", 10),
-            leg("ORD-ATL", "1600", 0, "1850", -5),
-        ]
-    )
+    con = load_rows(recovery())
     assert [chain.kind for chain in exports.build_domino(con).chains] == ["recovery"]
+
+
+def swapped_snowball(crs_dep: str, dep_delay: int) -> list[Row]:
+    """Leg 2 lands at 12:20, scheduled 11:30; leg 3 leaves as given and lands 80 minutes late."""
+    first, second, _, last = snowball()
+    return [first, second, leg("ATL-ORD", crs_dep, dep_delay, "1450", 80, inherited=50), last]
+
+
+def swapped_recovery(crs_dep: str, dep_delay: int) -> list[Row]:
+    """Leg 1 lands at 09:00, scheduled 08:00; leg 2 leaves as given and lands 30 late."""
+    first, _, *rest = recovery()
+    return [first, leg("ORD-ATL", crs_dep, dep_delay, "1300", 30, inherited=30), *rest]
+
+
+@pytest.mark.parametrize(
+    ("rows", "kinds"),
+    [
+        (snowball(), ["snowball"]),  # each leg inherits exactly the delay the plane arrived with
+        (snowball(inherited=(0, 21, 50, 80)), []),
+        (snowball(inherited=(1, 20, 50, 80)), []),
+        (recovery(), ["recovery"]),
+        (recovery(inherited=(60, 30, 0, 0)), []),
+    ],
+    ids=["equal", "one-minute-over", "first-leg", "recovery", "recovery-first-leg"],
+)
+def test_inherited_delay_must_come_from_the_same_plane(
+    load_rows: LoadRows, rows: list[Row], kinds: list[str]
+) -> None:
+    domino = exports.build_domino(load_rows(rows))
+    assert [chain.kind for chain in domino.chains] == kinds
+    dropped = domino.metadata["chain_counts"]["dropped_excess_late_aircraft"]
+    assert dropped == (0 if kinds else 1)
+    assert "another plane" in domino.metadata["chain_rules"]["late_aircraft"]
+
+
+@pytest.mark.parametrize(
+    ("arrived", "inherited", "excess"),
+    [
+        (32, 75, True),  # found in the real data: 32 minutes late, 75 blamed on the aircraft
+        (32, 32, False),
+        (0, 20, True),  # on time
+        (-10, 20, True),  # early
+        (-10, 0, False),
+        (32, None, False),  # no causes reported counts as 0
+    ],
+)
+def test_late_aircraft_minutes_against_the_previous_arrival(
+    load_rows: LoadRows, arrived: int, inherited: int | None, excess: bool
+) -> None:
+    first = leg("ATL-ORD", "0700", 0, "0900", arrived)
+    if inherited is None:
+        second = leg("ORD-ATL", "1100", 5, "1400", 5)
+    else:
+        second = leg("ORD-ATL", "1100", 80, "1500", 80, inherited=inherited)
+    assert day_flags(load_rows([first, second]))["excess_late_aircraft"] is excess
+
+
+@pytest.mark.parametrize(
+    ("rows", "turn", "sched_turn", "kinds"),
+    [
+        (swapped_snowball("1055", 133), 48, -35, []),  # the swap found in the real data
+        (swapped_snowball("1149", 79), 48, 19, []),
+        (swapped_snowball("1150", 78), 48, 20, ["snowball"]),
+        (swapped_recovery("0725", 143), 48, -35, []),
+        (swapped_recovery("0820", 88), 48, 20, ["recovery"]),
+    ],
+    ids=["snowball-swap", "19-minutes", "20-minutes", "recovery-swap", "recovery-20-minutes"],
+)
+def test_day_with_a_swapped_aircraft_is_never_chosen(
+    load_rows: LoadRows, rows: list[Row], turn: int, sched_turn: int, kinds: list[str]
+) -> None:
+    con = load_rows(rows)
+    domino = exports.build_domino(con)
+    assert [chain.kind for chain in domino.chains] == kinds
+    assert turn in ground_minutes(con)
+    assert sched_turn in ground_minutes(con, "sched_ground_minutes")
+    dropped = domino.metadata["chain_counts"]["dropped_short_scheduled_turn"]
+    assert dropped == (0 if kinds else 1)
 
 
 @pytest.mark.parametrize(

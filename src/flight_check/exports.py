@@ -746,13 +746,26 @@ def build_routes(con: Con) -> dict[str, schemas.RouteFile]:
 
 
 # --- domino_chains.json ---
+def _arrival_ts(dep_ts: str, minute: str, next_day: str) -> str:
+    """SQL for the local arrival time that follows a departure (see ``create_aircraft_days``)."""
+    return f"""CAST(CAST({dep_ts} AS DATE) AS TIMESTAMP) + TO_MINUTES({minute}
+                + CASE WHEN {next_day}
+                    OR {minute} < HOUR({dep_ts}) * 60 + MINUTE({dep_ts}) - 60
+                    THEN 1440 ELSE 0 END)"""
+
+
 def create_aircraft_days(con: Con) -> None:
     """Rebuild each aircraft's day in local time and mark what breaks it.
 
     Departure time is the scheduled time plus the delay, which carries a late-evening flight past
     midnight. Arrival then uses the arrival clock: it is the next day for ``2400``, or when it
     reads more than an hour before departure (short westbound flights can read slightly earlier).
-    Ground time compares two clocks at the same airport, so time zones cancel out.
+    Ground time compares two clocks at the same airport, so time zones cancel out. The planned
+    turn is built the same way from the scheduled clocks: a negative one means the aircraft was
+    swapped onto a flight it was never scheduled to reach.
+
+    A plane cannot pass on more delay than it arrived with, so late-aircraft minutes above the
+    previous arrival delay (or any on the first leg) belong to another plane.
     """
     excluded = " OR ".join(
         f"(operating_airline = '{w.operating_airline}' "
@@ -765,22 +778,25 @@ def create_aircraft_days(con: Con) -> None:
         WITH source AS (
             SELECT flight_date, year_month, tail_number, operating_airline,
                 origin_airport_id AS origin_id, dest_airport_id AS dest_id, origin, dest,
-                crs_dep_minute, crs_arr_minute, dep_minute, arr_minute, arr_next_day,
+                crs_dep_minute, crs_arr_minute, crs_arr_next_day,
+                dep_minute, arr_minute, arr_next_day,
                 dep_delay, arr_delay, late_aircraft_delay,
                 cancelled OR diverted OR dep_delay IS NULL OR arr_minute IS NULL AS unusable,
-                CAST(flight_date AS TIMESTAMP) + TO_MINUTES(crs_dep_minute + dep_delay
-                    + CASE WHEN crs_dep_next_day THEN 1440 ELSE 0 END) AS dep_ts
+                CAST(flight_date AS TIMESTAMP) + TO_MINUTES(crs_dep_minute
+                    + CASE WHEN crs_dep_next_day THEN 1440 ELSE 0 END) AS crs_dep_ts,
+                crs_dep_ts + TO_MINUTES(dep_delay) AS dep_ts
             FROM flights WHERE tail_number IS NOT NULL AND NOT ({excluded})
         ), arrived AS (
-            SELECT *, CAST(CAST(dep_ts AS DATE) AS TIMESTAMP) + TO_MINUTES(arr_minute
-                + CASE WHEN arr_next_day
-                    OR arr_minute < HOUR(dep_ts) * 60 + MINUTE(dep_ts) - 60
-                    THEN 1440 ELSE 0 END) AS arr_ts,
+            SELECT *, {_arrival_ts("dep_ts", "arr_minute", "arr_next_day")} AS arr_ts,
+                {_arrival_ts("crs_dep_ts", "crs_arr_minute", "crs_arr_next_day")} AS crs_arr_ts,
                 HOUR(dep_ts) * 60 + MINUTE(dep_ts) <> dep_minute AS clock_mismatch
             FROM source
         )
         SELECT *, DATE_DIFF('minute', LAG(arr_ts) OVER day, dep_ts) AS ground_minutes,
+            DATE_DIFF('minute', LAG(crs_arr_ts) OVER day, crs_dep_ts) AS sched_ground_minutes,
             LAG(dest_id) OVER day <> origin_id AS broken,
+            COALESCE(late_aircraft_delay, 0)
+                > GREATEST(0, COALESCE(LAG(arr_delay) OVER day, 0)) AS excess_late_aircraft,
             CAST(ROW_NUMBER() OVER day AS INTEGER) AS leg
         FROM arrived
         WINDOW day AS (PARTITION BY flight_date, tail_number ORDER BY dep_ts, crs_dep_minute)"""
@@ -794,7 +810,10 @@ def create_aircraft_days(con: Con) -> None:
             COALESCE(BOOL_OR(broken), FALSE) AS broken,
             COALESCE(BOOL_OR(ground_minutes < 0 AND NOT broken), FALSE) AS negative_ground,
             COALESCE(BOOL_OR(clock_mismatch), FALSE) AS clock_mismatch,
-            MIN(ground_minutes) AS min_ground,
+            COALESCE(BOOL_OR(sched_ground_minutes < {config.CHAIN_MIN_SCHED_GROUND_MINUTES}
+                AND NOT broken), FALSE) AS short_sched_ground,
+            BOOL_OR(excess_late_aircraft AND NOT COALESCE(broken, FALSE)) AS excess_late_aircraft,
+            MIN(ground_minutes) AS min_ground, MIN(sched_ground_minutes) AS min_sched_ground,
             BOOL_OR(flight_date IN ({dst}) OR CAST(dep_ts AS DATE) IN ({dst})
                 OR CAST(arr_ts AS DATE) IN ({dst})) AS touches_dst,
             BOOL_OR(o.iso_country IN ({_in_list(config.DATE_LINE_ISO_COUNTRIES)})
@@ -815,6 +834,8 @@ _USABLE_DAY = f"""NOT mixed_operator AND NOT has_unusable_leg AND NOT broken AND
     AND NOT COALESCE(touches_dst, FALSE) AND NOT COALESCE(touches_date_line, FALSE)
     AND legs BETWEEN {config.CHAIN_LEGS[0]} AND {config.CHAIN_LEGS[1]}
     AND min_ground >= {config.CHAIN_MIN_GROUND_MINUTES}
+    AND min_sched_ground >= {config.CHAIN_MIN_SCHED_GROUND_MINUTES}
+    AND NOT excess_late_aircraft
     AND first_dep_minute BETWEEN 240 AND {config.CHAIN_LATEST_START_MINUTE - 1}"""
 
 CHAIN_RULES = {
@@ -859,18 +880,18 @@ def _clock(minute: int) -> str:
 
 def _load_chain(con: Con, number: int, kind: str, day: object, tail: str) -> schemas.Chain:
     rows = con.execute(
-        """SELECT leg, origin, dest, crs_dep_minute, crs_arr_minute, dep_delay, arr_delay,
-            COALESCE(late_aircraft_delay, 0), ground_minutes, operating_airline, year_month,
-            DAYNAME(flight_date)
+        """SELECT leg, origin, dest, crs_dep_minute, crs_arr_minute, dep_minute, arr_minute,
+            dep_delay, arr_delay, COALESCE(late_aircraft_delay, 0), sched_ground_minutes,
+            ground_minutes, operating_airline, year_month, DAYNAME(flight_date)
         FROM legs WHERE flight_date = ? AND tail_number = ? ORDER BY leg""",
         [day, tail],
     ).fetchall()
     return schemas.Chain(
         id=f"CHAIN-{number:02d}",
         kind=kind,
-        operating_carrier=rows[0][9],
-        year_month=rows[0][10],
-        weekday=rows[0][11],
+        operating_carrier=rows[0][12],
+        year_month=rows[0][13],
+        weekday=rows[0][14],
         legs=[
             schemas.ChainLeg(
                 leg=row[0],
@@ -878,10 +899,13 @@ def _load_chain(con: Con, number: int, kind: str, day: object, tail: str) -> sch
                 dest=row[2],
                 crs_dep=_clock(row[3]),
                 crs_arr=_clock(row[4]),
-                dep_delay=row[5],
-                arr_delay=row[6],
-                late_aircraft_delay=row[7],
-                ground_minutes_before=row[8],
+                actual_dep=_clock(row[5]),
+                actual_arr=_clock(row[6]),
+                dep_delay=row[7],
+                arr_delay=row[8],
+                late_aircraft_delay=row[9],
+                sched_ground_minutes_before=row[10],
+                ground_minutes_before=row[11],
             )
             for row in rows
         ],
@@ -903,6 +927,10 @@ def build_domino(con: Con) -> schemas.DominoFile:
             COUNT(*) FILTER (broken AND NOT has_unusable_leg) AS dropped_route_not_continuous,
             COUNT(*) FILTER (negative_ground AND NOT has_unusable_leg)
                 AS dropped_negative_ground_time,
+            COUNT(*) FILTER (short_sched_ground AND NOT has_unusable_leg)
+                AS dropped_short_scheduled_turn,
+            COUNT(*) FILTER (excess_late_aircraft AND NOT has_unusable_leg)
+                AS dropped_excess_late_aircraft,
             COUNT(*) FILTER (clock_mismatch) AS dropped_clock_mismatch,
             COUNT(*) FILTER (touches_dst) AS dropped_dst_date,
             COUNT(*) FILTER (touches_date_line) AS dropped_date_line,
@@ -933,6 +961,14 @@ def build_domino(con: Con) -> schemas.DominoFile:
             "legs": f"{config.CHAIN_LEGS[0]}-{config.CHAIN_LEGS[1]} legs by one operator, none "
             "cancelled or diverted, each leaving from the last arrival airport.",
             "minimum_ground_minutes": config.CHAIN_MIN_GROUND_MINUTES,
+            "minimum_scheduled_ground_minutes": config.CHAIN_MIN_SCHED_GROUND_MINUTES,
+            "scheduled_ground_time": "Scheduled departure minus the last scheduled arrival, both "
+            "on that airport's clock. Days with a turn scheduled under "
+            f"{config.CHAIN_MIN_SCHED_GROUND_MINUTES} minutes are left out to avoid aircraft "
+            "swaps: the plane was moved to a flight it was not scheduled to operate.",
+            "late_aircraft": "Late-aircraft minutes never exceed the previous leg's arrival delay "
+            "(0 if it was on time or early), and the first leg has none. More than that must have "
+            "come from another plane.",
             "snowball": "Starts before 10:00, lands 15-45 minutes late, then every later leg is "
             f"later than the one before, by at most {config.CHAIN_MAX_STEP_MINUTES} minutes, and "
             "reports late-aircraft minutes. The last is at least "

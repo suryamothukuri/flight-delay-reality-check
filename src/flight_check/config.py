@@ -147,6 +147,8 @@ DST_TRANSITION_DATES = (date(2025, 3, 9), date(2025, 11, 2), date(2026, 3, 8))
 DATE_LINE_ISO_COUNTRIES = ("GU", "MP", "AS")
 CHAIN_LEGS = (4, 6)
 CHAIN_MIN_GROUND_MINUTES = 15
+# No airline plans a turn this short, so a shorter one means the aircraft was swapped that day.
+CHAIN_MIN_SCHED_GROUND_MINUTES = 20
 CHAIN_LATEST_START_MINUTE = 10 * 60
 CHAIN_MAX_STEP_MINUTES = 90
 SNOWBALL_MIN_FINAL_DELAY = 60

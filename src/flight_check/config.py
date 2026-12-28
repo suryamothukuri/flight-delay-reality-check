@@ -132,12 +132,15 @@ MATCHED_MIN_COVERAGE_PCT = 20.0
 REVERSAL_MIN_ROUTES = 3
 REVERSAL_MIN_FLIGHTS = 3_000
 REVERSAL_MIN_GAP = 0.005  # half a percentage point, on both sides and in every period
+# Airport pairs are listed from this size; stable_reversal still needs the larger one above.
+AIRPORT_PAIR_MIN_FLIGHTS = 1_000
 
 HUB_CURVE_COUNT = 5
 TOP_DESTINATIONS = 10
 PADDING_MIN_FLIGHTS = 1_000  # completed flights per route in each year's window
 PADDING_TOP_ROUTES = 25  # routes per direction of change that get a carrier breakdown
 MAX_EXPORT_FILE_BYTES = 3_000_000
+MODEL_EVAL_NAME = "model_eval.json"  # written by train_models.py, kept by build_exports.py
 
 # Aircraft chains. Local clocks jump on DST dates and across the date line, so both are skipped.
 DST_TRANSITION_DATES = (date(2025, 3, 9), date(2025, 11, 2), date(2026, 3, 8))
@@ -149,6 +152,19 @@ CHAIN_MAX_STEP_MINUTES = 90
 SNOWBALL_MIN_FINAL_DELAY = 60
 SNOWBALL_CHAINS = 4
 RECOVERY_CHAINS = 3
+
+# --- Booking-time models (Phase 2) ---
+MODEL_TRAIN_YEAR = 2025
+MODEL_TEST_YEAR = 2026  # January-October: November and December 2026 are not published yet
+MODEL_SEED = 20_250_101
+# Every fifth ISO week of the training year is held out to choose boosted-model settings.
+MODEL_VALIDATION_WEEK = (5, 2)  # week % 5 == 2
+MODEL_MAX_CATEGORIES = 255  # scikit-learn's limit per feature, including the "other" group
+CALIBRATION_BINS = 10
+IMPORTANCE_ROWS = 200_000
+IMPORTANCE_REPEATS = 5
+BOOTSTRAP_RESAMPLES = 1_000
+MODEL_DUCKDB_MEMORY = "1500MB"
 
 # BTS treats these as domestic; OurAirports gives each territory its own ISO country code.
 DOMESTIC_ISO_COUNTRIES = ("US", "PR", "VI", "GU", "AS", "MP")

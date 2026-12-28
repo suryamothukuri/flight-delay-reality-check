@@ -6,14 +6,17 @@ import csv
 import io
 import socket
 import zipfile
+from collections import defaultdict
 from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 
 import duckdb
 import pytest
 
-from flight_check import ingest
+from flight_check import exports, ingest
+from flight_check.config import Month
 
+Con = duckdb.DuckDBPyConnection
 Row = dict[str, str]
 
 # An on-time ATL-SJU flight, with columns in a plausible BTS order and formats.
@@ -52,6 +55,7 @@ BASE_ROW: Row = {
     "DivArrDelay": "",
 }
 
+LoadRows = Callable[..., Con]
 AIRPORT_FIELDS = ("id", *ingest.AIRPORT_COLUMNS)
 
 
@@ -128,3 +132,72 @@ def con() -> Iterator[duckdb.DuckDBPyConnection]:
     connection = ingest.connect(":memory:")
     yield connection
     connection.close()
+
+
+# --- Flights and databases for the export and modeling tests ---
+IDS = {"ATL": "10397", "SJU": "14843", "PBI": "14027", "DJT": "14027", "ORD": "13930",
+       "GUM": "12016", "HNL": "12173", "OGG": "13830"}  # fmt: skip
+CAUSES = ("CarrierDelay", "WeatherDelay", "NASDelay", "SecurityDelay", "LateAircraftDelay")
+
+
+def flight(
+    day: str = "2025-01-15",
+    route: str = "ATL-SJU",
+    carrier: str = "DL",
+    delay: int = 0,
+    causes: Sequence[int] | None = None,
+    **fields: str,
+) -> Row:
+    """A completed flight arriving ``delay`` minutes late; causes default to carrier delay."""
+    origin, dest = route.split("-")
+    row = {
+        "FlightDate": day, "Origin": origin, "Dest": dest, "OriginAirportID": IDS[origin],
+        "DestAirportID": IDS[dest], "Marketing_Airline_Network": carrier,
+        "Operating_Airline": carrier, "ArrDelay": f"{delay}.00",
+        "ArrDel15": f"{int(delay >= 15)}.00",
+    }  # fmt: skip
+    if delay >= 15:
+        minutes = causes if causes is not None else (delay, 0, 0, 0, 0)
+        row |= {name: f"{value}.00" for name, value in zip(CAUSES, minutes, strict=True)}
+    return row | fields
+
+
+def cancelled(**kwargs: str) -> Row:
+    return flight(**kwargs) | {
+        "Cancelled": "1.00", "DepTime": "", "DepDelay": "", "ArrTime": "", "ArrDelay": "",
+        "ArrDel15": "", "ActualElapsedTime": "", "CancellationCode": "A",
+    }  # fmt: skip
+
+
+def diverted(reached_late: int | None = None, **kwargs: str) -> Row:
+    reached = reached_late is not None
+    return flight(**kwargs) | {
+        "Diverted": "1.00", "ArrDelay": "", "ArrDel15": "", "ActualElapsedTime": "",
+        "DivReachedDest": f"{int(reached)}.00",
+        "DivArrDelay": f"{reached_late}.00" if reached else "",
+    }  # fmt: skip
+
+
+@pytest.fixture
+def load_rows(tmp_path: Path, make_airports: Callable[[Sequence[Row]], Path]) -> LoadRows:
+    """Load rows through the real ingestion code into a database file."""
+
+    def load(rows: Sequence[Row], prepare: bool = True) -> Con:
+        con = ingest.connect(tmp_path / "test.duckdb")
+        labels = [{"iata_code": code, "ident": code} for code in ("ATL", "DJT", "ORD")]
+        labels += [{"iata_code": "SJU", "ident": "SJU", "iso_country": "PR"}]
+        labels += [{"iata_code": "GUM", "ident": "GUM", "iso_country": "GU"}]
+        labels += [{"iata_code": c, "ident": c, "iso_region": "US-HI"} for c in ("HNL", "OGG")]
+        ingest.load_airports(con, make_airports(labels))
+        months = defaultdict(list)
+        for row in rows:
+            months[row["FlightDate"][:7]].append(row)
+        for text, month_rows in months.items():
+            path = tmp_path / f"{text}.zip"
+            path.write_bytes(zip_bytes(bts_csv(month_rows)))
+            ingest.load_month(con, path, Month.parse(text), tmp_path / "parquet")
+        if prepare:
+            exports.prepare(con)
+        return con
+
+    return load

@@ -4,92 +4,21 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections import defaultdict
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from datetime import date
 from pathlib import Path
 
 import build_exports
 import duckdb
 import pytest
-from conftest import bts_csv, zip_bytes
+from conftest import LoadRows, cancelled, diverted, flight
 from pydantic import ValidationError
 
-from flight_check import config, exports, ingest
+from flight_check import config, exports
 from flight_check import export_schemas as schemas
-from flight_check.config import Month
 
 Con = duckdb.DuckDBPyConnection
 Row = dict[str, str]
-IDS = {"ATL": "10397", "SJU": "14843", "PBI": "14027", "DJT": "14027", "ORD": "13930",
-       "GUM": "12016", "HNL": "12173", "OGG": "13830"}  # fmt: skip
-CAUSES = ("CarrierDelay", "WeatherDelay", "NASDelay", "SecurityDelay", "LateAircraftDelay")
-
-
-def flight(
-    day: str = "2025-01-15",
-    route: str = "ATL-SJU",
-    carrier: str = "DL",
-    delay: int = 0,
-    causes: Sequence[int] | None = None,
-    **fields: str,
-) -> Row:
-    """A completed flight arriving ``delay`` minutes late; causes default to carrier delay."""
-    origin, dest = route.split("-")
-    row = {
-        "FlightDate": day, "Origin": origin, "Dest": dest, "OriginAirportID": IDS[origin],
-        "DestAirportID": IDS[dest], "Marketing_Airline_Network": carrier,
-        "Operating_Airline": carrier, "ArrDelay": f"{delay}.00",
-        "ArrDel15": f"{int(delay >= 15)}.00",
-    }  # fmt: skip
-    if delay >= 15:
-        minutes = causes if causes is not None else (delay, 0, 0, 0, 0)
-        row |= {name: f"{value}.00" for name, value in zip(CAUSES, minutes, strict=True)}
-    return row | fields
-
-
-def cancelled(**kwargs: str) -> Row:
-    return flight(**kwargs) | {
-        "Cancelled": "1.00", "DepTime": "", "DepDelay": "", "ArrTime": "", "ArrDelay": "",
-        "ArrDel15": "", "ActualElapsedTime": "", "CancellationCode": "A",
-    }  # fmt: skip
-
-
-def diverted(reached_late: int | None = None, **kwargs: str) -> Row:
-    reached = reached_late is not None
-    return flight(**kwargs) | {
-        "Diverted": "1.00", "ArrDelay": "", "ArrDel15": "", "ActualElapsedTime": "",
-        "DivReachedDest": f"{int(reached)}.00",
-        "DivArrDelay": f"{reached_late}.00" if reached else "",
-    }  # fmt: skip
-
-
-LoadRows = Callable[..., Con]
-
-
-@pytest.fixture
-def load_rows(tmp_path: Path, make_airports: Callable[[Sequence[Row]], Path]) -> LoadRows:
-    """Load rows through the real ingestion code into a database file."""
-
-    def load(rows: Sequence[Row], prepare: bool = True) -> Con:
-        con = ingest.connect(tmp_path / "test.duckdb")
-        labels = [{"iata_code": code, "ident": code} for code in ("ATL", "DJT", "ORD")]
-        labels += [{"iata_code": "SJU", "ident": "SJU", "iso_country": "PR"}]
-        labels += [{"iata_code": "GUM", "ident": "GUM", "iso_country": "GU"}]
-        labels += [{"iata_code": c, "ident": c, "iso_region": "US-HI"} for c in ("HNL", "OGG")]
-        ingest.load_airports(con, make_airports(labels))
-        months = defaultdict(list)
-        for row in rows:
-            months[row["FlightDate"][:7]].append(row)
-        for text, month_rows in months.items():
-            path = tmp_path / f"{text}.zip"
-            path.write_bytes(zip_bytes(bts_csv(month_rows)))
-            ingest.load_month(con, path, Month.parse(text), tmp_path / "parquet")
-        if prepare:
-            exports.prepare(con)
-        return con
-
-    return load
 
 
 def set_cells(con: Con, rows: Sequence[tuple[int, str, str, int, int]]) -> None:
@@ -269,6 +198,42 @@ def test_reversal_must_hold_clearly_in_both_years(
     [row] = exports.head_to_head_table(con).records()
     assert row["national_gap"] < 0
     assert row["stable_reversal"] is stable
+
+
+def test_windows_never_mix_periods(con: Con) -> None:
+    set_cells(
+        con,
+        [
+            (1, "2025-01", "AA", 100, 10), (1, "2025-01", "BB", 100, 20),
+            (1, "2025-12", "AA", 100, 50), (1, "2025-12", "BB", 100, 0),
+            (1, "2026-01", "AA", 100, 30), (1, "2026-01", "BB", 100, 10),
+        ],
+    )  # fmt: skip
+    rows = {row["window"]: row for row in exports.head_to_head_windows(con).records()}
+    assert {name: (row["gap"], row["matched_weight_n"]) for name, row in rows.items()} == {
+        "All months": (0.2, 300),
+        "2025 (12 mo)": (0.2, 200),
+        "2025 (Jan-Oct)": (-0.1, 100),
+        "2026 (Jan-Oct)": (0.2, 100),
+    }
+
+
+@pytest.mark.parametrize(("late_b_2026", "stable"), [(300, True), (399, False), (500, False)])
+def test_airport_reversal_checks_both_years(con: Con, late_b_2026: int, stable: bool) -> None:
+    set_cells(con, reversal_cells(late_b_2026))
+    con.execute("CREATE TEMP TABLE top_airports AS SELECT 1 volume_rank, 1 airport_id, 'ATL' iata")
+    rows = exports.airport_head_to_head(con).records()
+    assert [row["window"] for row in rows] == list(exports.PAIR_WINDOWS)
+    assert {row["stable_reversal"] for row in rows} == {stable}
+    assert {(row["airport_id"], row["iata"], row["routes_shared"]) for row in rows} == {
+        (1, "ATL", 3)
+    }
+
+
+def test_small_airport_pairs_are_left_out(con: Con) -> None:
+    set_cells(con, [(d, "2025-01", c, 100, 10) for d in (1, 2, 3) for c in ("AA", "BB")])
+    con.execute("CREATE TEMP TABLE top_airports AS SELECT 1 volume_rank, 1 airport_id, 'ATL' iata")
+    assert exports.airport_head_to_head(con).rows == []
 
 
 # --- Aircraft chains ---
@@ -513,6 +478,15 @@ def test_rebuild_leaves_no_stale_files(small_db: Path, tmp_path: Path) -> None:
     assert {p.relative_to(out) for p in out.rglob("*")} == first
     assert (out / "airports.json").read_text() != "old"
     assert [p.name for p in out.parent.iterdir()] == ["out"]  # no staging folder left
+
+
+def test_rebuild_keeps_the_model_file(small_db: Path, tmp_path: Path) -> None:
+    out = tmp_path / "site" / "out"
+    args = ["--db", str(small_db), "--out", str(out)]
+    assert build_exports.main(args) == 0
+    (out / config.MODEL_EVAL_NAME).write_text('{"kept": 1}')
+    assert build_exports.main(args) == 0
+    assert (out / config.MODEL_EVAL_NAME).read_text() == '{"kept": 1}'
 
 
 def test_folder_with_other_files_is_never_replaced(small_db: Path, tmp_path: Path) -> None:

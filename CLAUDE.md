@@ -84,10 +84,13 @@ over academic complexity.
    single-aircraft day chains (`Tail_Number` sorted chronologically per flight date).
 5. `padding_trends.json` — `CRSElapsedTime` vs. `ActualElapsedTime` distributions and 2025-vs-2026
    schedule-shift stats on high-volume routes.
+6. `model_eval.json` — Phase 2 model scores, ablation, calibration, slices and the logistic
+   `risk_breakdown` that the site can evaluate in the browser.
 
 ## Export Rules (Phase 1, `scripts/build_exports.py` → gitignored `data/exports/`)
 - **Build:** the database is opened read-only. Nothing is written unless every reconciliation check
-  passes, and the output folder is swapped as a whole so no stale files remain.
+  passes, and the output folder is swapped as a whole so no stale files remain. An existing
+  `model_eval.json` (written by `scripts/train_models.py`) is carried over.
 - **Rates:** `delay_15_rate` and percentiles use completed flights (not cancelled or diverted).
   `severe_3hr_cancel_rate` leaves out diverted flights. `cancel_rate` uses all flights. DOT counts
   cancelled and diverted flights as not on time, so its figures differ.
@@ -102,12 +105,26 @@ over academic complexity.
 - **Head-to-head:** each shared cell weighs `LEAST(n_a, n_b)` on both sides. `stable_reversal` needs
   3+ routes, 3,000+ matched flights, and opposite gaps of 0.5+ points overall and in both
   January–October windows. Say "Simpson's paradox" only if the overall loser also wins most shared
-  routes; otherwise "rank reversal after matching".
+  routes; otherwise "rank reversal after matching". `head_to_head_windows` and
+  `airport_head_to_head` have one row per labeled window; compare years with the Jan–Oct rows only.
 - **Hawaii:** flights between the islands (Southwest is the main competitor) drive part of the
   `AS+HA` gap; `national_rankings.json` metadata gives it with and without them.
 - **Aircraft chains:** 4–6 legs flown as planned by one operator, 15+ ground minutes, no DST-change
   or date-line days, no tail numbers or exact dates published. Snowball days end 60+ minutes late and
   at least double the first delay. Broken-route counts use fully operated aircraft-days only.
+
+## Modeling Rules (Phase 2, `scripts/train_models.py`)
+- **Scope and split:** Top 50 origins to any destination; train on 2025, test once on Jan–Oct 2026.
+  Settings are chosen on held-out weeks of 2025. Never use 2026 to choose anything.
+- **Learned from 2025 only:** encoders, scaling, imputation and the route medians that judge
+  `CRSElapsedTime`. Implausible schedules become missing; the flights stay in the test set.
+- **Rows:** `is_delay_15` uses completed flights with an arrival record. `is_severe_3hr_or_cancel`
+  adds cancelled flights and leaves out diverted ones.
+- **Features:** `AS+HA` merged, DOT airport IDs, month, weekday, departure hour, distance, and (boosted
+  model only) scheduled minutes. `check_features` rejects any `LEAKAGE_COLUMNS` name or SQL.
+- **Risk breakdown:** the logistic model, centered on the average 2025 flight. Unlisted categories
+  contribute 0.0. Label it as separate from the boosted model, and as association, not cause.
+- **Airline vs. schedule:** quote the airline's gain both alone and added last, never one number.
 
 ## Style & Workflow
 - Python `>=3.11`, strict type hints, concise docstrings, `ruff` clean, `pytest` green.

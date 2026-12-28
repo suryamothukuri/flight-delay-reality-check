@@ -11,6 +11,7 @@ import json
 import re
 import tempfile
 from collections import defaultdict
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TypeVar
@@ -32,7 +33,7 @@ Y1, Y2 = config.YOY_YEARS
 
 # Everything a build can write, plus Finder's own file.
 _EXPORT_PATH = re.compile(
-    r"(airports|national_rankings|domino_chains|padding_trends)\.json"
+    r"(airports|national_rankings|domino_chains|padding_trends|model_eval)\.json"
     r"|routes/[A-Z0-9]{3}\.json|(routes/)?\.DS_Store"
 )
 
@@ -88,7 +89,7 @@ HEAT_SQL = f"""COUNT(*) AS n, {_N_COMPLETED} AS completed_n, {_N_LATE} AS delaye
     {RATES_SQL}"""
 
 
-def _group_sql(column: str) -> str:
+def group_sql(column: str) -> str:
     branches = " ".join(f"WHEN '{raw}' THEN '{g}'" for raw, g in config.CARRIER_GROUPS.items())
     return f"CASE {column} {branches} ELSE {column} END"
 
@@ -117,8 +118,8 @@ def prepare(con: Con) -> None:
             ISODOW(flight_date) AS weekday, crs_dep_minute // 60 AS hour,
             origin_airport_id AS origin_id, dest_airport_id AS dest_id, distance,
             marketing_airline AS marketing_raw, operating_airline AS operating_raw,
-            {_group_sql("marketing_airline")} AS marketing,
-            {_group_sql("operating_airline")} AS operating,
+            {group_sql("marketing_airline")} AS marketing,
+            {group_sql("operating_airline")} AS operating,
             NOT cancelled AND NOT diverted AS completed,
             is_delay_15 AS late, is_severe_3hr_or_cancel AS severe,
             cancelled, diverted, div_reached_dest, div_arr_delay, arr_delay,
@@ -384,6 +385,92 @@ def head_to_head_table(con: Con) -> schemas.HeadToHead:
     )
 
 
+# The label is the key, so a row can't be read without seeing which months it covers.
+ALL_MONTHS = "All months"
+JAN_OCT_1, JAN_OCT_2 = f"{Y1} (Jan-Oct)", f"{Y2} (Jan-Oct)"
+PAIR_WINDOWS = {
+    ALL_MONTHS: "TRUE",
+    f"{Y1} (12 mo)": f"year_month LIKE '{Y1}-%'",
+    JAN_OCT_1: f"yoy_year = {Y1}",
+    JAN_OCT_2: f"yoy_year = {Y2}",
+}
+
+
+def _windowed_pairs_sql(scope: str) -> str:
+    """Head-to-head per ``scope`` (an airport ID or a constant), pair and time window.
+
+    Same method as ``head_to_head_table``. ``stable`` needs the matched and overall gaps to
+    disagree in all months and in both January-October windows.
+    """
+    windows = " UNION ALL ".join(
+        f"SELECT {i} AS position, '{label}' AS label, {scope} AS scope, * FROM cells WHERE {where}"
+        for i, (label, where) in enumerate(PAIR_WINDOWS.items())
+    )
+    checked = _in_list((ALL_MONTHS, JAN_OCT_1, JAN_OCT_2))
+    return f"""WITH windowed AS ({windows}), routes AS (
+            SELECT position, label, scope, a.carrier AS ca, b.carrier AS cb,
+                SUM(LEAST(a.n, b.n)) AS w,
+                SUM(LEAST(a.n, b.n) * a.late_n / a.n) AS late_a,
+                SUM(LEAST(a.n, b.n) * b.late_n / b.n) AS late_b
+            FROM windowed AS a JOIN windowed AS b
+                USING (position, label, scope, origin_id, dest_id, year_month, dep_window)
+            WHERE a.carrier < b.carrier
+            GROUP BY position, label, scope, ca, cb, origin_id, dest_id
+        ), pairs AS (
+            SELECT position, label, scope, ca, cb, COUNT(*) AS routes_shared,
+                COUNT(*) FILTER (late_a - late_b < -1e-9) AS won_a,
+                COUNT(*) FILTER (late_a - late_b > 1e-9) AS won_b,
+                SUM(w) AS weight, SUM(late_a) / SUM(w) AS rate_a, SUM(late_b) / SUM(w) AS rate_b
+            FROM routes GROUP BY position, label, scope, ca, cb
+        ), overall AS (
+            SELECT label, scope, carrier, SUM(late_n) / SUM(n) AS rate
+            FROM windowed GROUP BY label, scope, carrier
+        ), gaps AS (
+            SELECT p.*, rate_a - rate_b AS gap, x.rate - y.rate AS overall_gap
+            FROM pairs AS p JOIN overall AS x USING (label, scope)
+            JOIN overall AS y USING (label, scope)
+            WHERE x.carrier = ca AND y.carrier = cb
+        )
+        SELECT *,
+            MAX(routes_shared) FILTER (position = 0) OVER pair AS all_routes,
+            MAX(weight) FILTER (position = 0) OVER pair AS all_weight,
+            all_routes >= {config.REVERSAL_MIN_ROUTES}
+                AND all_weight >= {config.REVERSAL_MIN_FLIGHTS}
+                AND COUNT(*) FILTER (label IN ({checked}) AND gap * overall_gap < 0
+                    AND LEAST(ABS(gap), ABS(overall_gap)) >= {config.REVERSAL_MIN_GAP})
+                    OVER pair = 3 AS stable
+        FROM gaps WINDOW pair AS (PARTITION BY scope, ca, cb)"""
+
+
+_WINDOWED_COLUMNS = f"""label AS "window", ca AS carrier_a, cb AS carrier_b, routes_shared,
+    won_a AS routes_won_a, won_b AS routes_won_b, weight AS matched_weight_n,
+    weight < {config.MIN_SAMPLE_SIZE} AS low_sample, ROUND(rate_a, 4) AS rate_a,
+    ROUND(rate_b, 4) AS rate_b, ROUND(gap, 4) AS gap, ROUND(overall_gap, 4) AS overall_gap,
+    stable AS stable_reversal"""
+
+
+def head_to_head_windows(con: Con) -> schemas.HeadToHeadWindows:
+    """Every pair of carriers in each labeled time window."""
+    return _fetch(
+        con,
+        schemas.HeadToHeadWindows,
+        f"SELECT {_WINDOWED_COLUMNS} FROM ({_windowed_pairs_sql('0')}) ORDER BY ca, cb, position",
+    )
+
+
+def airport_head_to_head(con: Con) -> schemas.AirportHeadToHead:
+    """Pairs of carriers on departures from each Top 50 airport, in each time window."""
+    return _fetch(
+        con,
+        schemas.AirportHeadToHead,
+        f"""SELECT airport_id, iata, {_WINDOWED_COLUMNS}
+        FROM ({_windowed_pairs_sql("origin_id")}) JOIN top_airports ON airport_id = scope
+        WHERE all_routes >= {config.REVERSAL_MIN_ROUTES}
+            AND all_weight >= {config.AIRPORT_PAIR_MIN_FLIGHTS}
+        ORDER BY volume_rank, ca, cb, position""",
+    )
+
+
 def _yoy_sql(carrier: str) -> str:
     months = config.YOY_MONTHS[1] - config.YOY_MONTHS[0] + 1
     parts = []
@@ -547,17 +634,41 @@ def build_national(con: Con) -> schemas.NationalFile:
                 "matched flights."
             ),
         },
+        head_to_head_windows={
+            "scope": "Marketing carriers only, with the same method as head_to_head.",
+            "window": (
+                f"Months covered by the row: {', '.join(PAIR_WINDOWS)}. Compare years with the "
+                "two Jan-Oct windows only. A window with no shared flights has no row."
+            ),
+            "overall_gap": (
+                "carrier_a minus carrier_b over all their flights in that window: national, or "
+                "all departures from the airport in airport_head_to_head."
+            ),
+            "stable_reversal": (
+                "One flag per pair, repeated on each of its rows. It checks all months and both "
+                "Jan-Oct windows together, so it does not describe a single row's window."
+            ),
+            "airport_minimum": (
+                f"Departures from Top {config.TOP_AIRPORTS_LIMIT} airports, for pairs with at "
+                f"least {config.REVERSAL_MIN_ROUTES} shared routes and "
+                f"{config.AIRPORT_PAIR_MIN_FLIGHTS} matched flights over all months. Hundreds of "
+                "pairs are compared, so a few reversals can arise by chance."
+            ),
+        },
         rounding="Gaps and changes are calculated before rounding.",
         structural_breaks=_dump(config.STRUCTURAL_BREAKS),
         aircraft_chain_exclusions=_dump(config.AIRCRAFT_CHAIN_EXCLUSIONS),
         caveats=_dump(config.CAVEATS),
     )
-    totals = national_totals(con)
+    marketing = _carrier_view(con, "marketing")
+    windows, airports = head_to_head_windows(con), airport_head_to_head(con)
     return schemas.NationalFile(
         metadata=metadata,
-        totals=totals,
-        marketing=_carrier_view(con, "marketing"),
+        totals=national_totals(con),
+        marketing=marketing,
         operating=_carrier_view(con, "operating"),
+        head_to_head_windows=windows,
+        airport_head_to_head=airports,
     )
 
 
@@ -1049,6 +1160,34 @@ def _bad_share_rows(table: schemas.Table) -> int:
     return bad
 
 
+def published_tails(con: Con, models: Iterable[BaseModel]) -> list[str]:
+    """Known tail numbers that appear anywhere in these exports; must be empty."""
+    tails = con.execute("SELECT DISTINCT tail_number FROM flights WHERE tail_number IS NOT NULL")
+    known = {row[0] for row in tails.fetchall()}
+    words = (re.findall(r"[A-Za-z0-9]+", encode(model).decode()) for model in models)
+    return sorted({word for found in words for word in found if word in known})
+
+
+def _window_mismatches(national: schemas.NationalFile) -> list[tuple[str, str, str]]:
+    """Rows of ``head_to_head_windows`` that differ from the wide ``head_to_head`` table."""
+    wide = {(r["carrier_a"], r["carrier_b"]): r for r in national.marketing.head_to_head.records()}
+    same = {ALL_MONTHS: "gap", JAN_OCT_1: "gap_jan_oct_2025", JAN_OCT_2: "gap_jan_oct_2026"}
+    wrong = []
+    for row in national.head_to_head_windows.records():
+        other = wide[row["carrier_a"], row["carrier_b"]]
+        ok = row["stable_reversal"] == other["stable_reversal"]
+        if row["window"] in same:
+            ok &= row["gap"] == other[same[row["window"]]]
+        if row["window"] == ALL_MONTHS:
+            ok &= row["overall_gap"] == other["national_gap"] and all(
+                row[name] == other[name]
+                for name in ("routes_shared", "routes_won_a", "routes_won_b", "matched_weight_n")
+            )
+        if not ok:
+            wrong.append((row["window"], row["carrier_a"], row["carrier_b"]))
+    return wrong
+
+
 def reconcile(con: Con, files: dict[str, BaseModel]) -> list[Check]:
     """Check the exports against the stored flights table and against each other."""
     [(flights, late, missing, late_minutes)] = con.execute(
@@ -1086,6 +1225,9 @@ def reconcile(con: Con, files: dict[str, BaseModel]) -> list[Check]:
         raw = [pair for pair in groups if pair & set(config.CARRIER_GROUPS)]
         checks.append(Check(f"{name} head-to-head: ungrouped AS or HA", [], raw))
 
+    checks.append(Check("head-to-head windows: match head_to_head", [],
+                        _window_mismatches(national)))  # fmt: skip
+
     airports = files["airports.json"]
     assert isinstance(airports, schemas.AirportsFile)
     wrong = [a.iata for a in airports.airports if departures[a.airport_id] != a.departures_n]
@@ -1112,20 +1254,13 @@ def reconcile(con: Con, files: dict[str, BaseModel]) -> list[Check]:
     domino = files["domino_chains.json"]
     assert isinstance(domino, schemas.DominoFile)
     checks.append(Check("hourly curve: flights", curve_flights, _total(domino.hourly_curve, "n")))
-
-    tails = con.execute("SELECT DISTINCT tail_number FROM flights WHERE tail_number IS NOT NULL")
-    known = {row[0] for row in tails.fetchall()}
-    leaked = {
-        word
-        for model in files.values()
-        for word in re.findall(r"[A-Za-z0-9]+", _encode(model).decode())
-        if word in known
-    }
-    checks.append(Check("all files: tail numbers published", [], sorted(leaked)))
+    leaked = published_tails(con, files.values())
+    checks.append(Check("all files: tail numbers published", [], leaked))
     return checks
 
 
-def _encode(model: BaseModel) -> bytes:
+def encode(model: BaseModel) -> bytes:
+    """The exact bytes written for a file."""
     data = model.model_dump(mode="python")
     return json.dumps(data, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode()
 
@@ -1147,16 +1282,33 @@ def _foreign_files(out_dir: Path) -> list[str]:
     return sorted(p for p in paths if not _EXPORT_PATH.fullmatch(p))
 
 
+def _check_sizes(encoded: dict[str, bytes]) -> None:
+    large = [path for path, data in encoded.items() if len(data) > config.MAX_EXPORT_FILE_BYTES]
+    if large:
+        raise ExportError(f"over {config.MAX_EXPORT_FILE_BYTES} bytes: {', '.join(large)}")
+
+
+def write_file(model: BaseModel, path: Path) -> FileSize:
+    """Write one export atomically beside the others."""
+    data = encode(model)
+    _check_sizes({path.name: data})
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=path.parent.resolve().parent, prefix=".exports-") as temp:
+        part = Path(temp, path.name)
+        part.write_bytes(data)
+        part.replace(path)
+    return FileSize(path.name, len(data), len(gzip.compress(data)))
+
+
 def write_all(files: dict[str, BaseModel], out_dir: Path) -> list[FileSize]:
     """Replace ``out_dir`` with exactly these files, leaving nothing from an earlier build.
 
     The new folder is written in full next to the old one and then swapped in. A folder holding
-    anything but exports is refused, because the swap would delete it.
+    anything but exports is refused, because the swap would delete it. ``model_eval.json`` comes
+    from ``train_models.py``, so an existing copy is carried over unchanged.
     """
-    encoded = {path: _encode(model) for path, model in files.items()}
-    large = [path for path, data in encoded.items() if len(data) > config.MAX_EXPORT_FILE_BYTES]
-    if large:
-        raise ExportError(f"over {config.MAX_EXPORT_FILE_BYTES} bytes: {', '.join(large)}")
+    encoded = {path: encode(model) for path, model in files.items()}
+    _check_sizes(encoded)
     out_dir = out_dir.resolve()
     foreign = _foreign_files(out_dir)
     if foreign:
@@ -1169,6 +1321,9 @@ def write_all(files: dict[str, BaseModel], out_dir: Path) -> list[FileSize]:
             target = new / path
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(data)
+        kept = out_dir / config.MODEL_EVAL_NAME
+        if kept.exists() and config.MODEL_EVAL_NAME not in encoded:
+            (new / config.MODEL_EVAL_NAME).write_bytes(kept.read_bytes())
         if out_dir.exists():
             out_dir.rename(old)
         try:

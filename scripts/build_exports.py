@@ -12,7 +12,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from flight_check import exports
-from flight_check.config import DB_PATH, EXPORTS_DIR
+from flight_check.config import DB_PATH, EXPORTS_DIR, MODEL_EVAL_NAME
 
 log = logging.getLogger("build_exports")
 
@@ -58,6 +58,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         sum(s.gzip_size for s in sizes) / 1e6,
         len(checks),
     )
+    if (args.out / MODEL_EVAL_NAME).exists():
+        log.info("kept %s; rerun train_models.py if the data changed", MODEL_EVAL_NAME)
     return 0
 
 

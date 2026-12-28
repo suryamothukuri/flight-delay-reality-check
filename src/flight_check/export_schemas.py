@@ -178,6 +178,25 @@ class HeadToHead(Table):
     )  # fmt: skip
 
 
+_WINDOWED_PAIR = (
+    "window", "carrier_a", "carrier_b", "routes_shared", "routes_won_a", "routes_won_b",
+    "matched_weight_n", "low_sample", "rate_a", "rate_b", "gap", "overall_gap",
+    "stable_reversal",
+)  # fmt: skip
+
+
+class HeadToHeadWindows(Table):
+    """The same comparison, one row per pair and labeled time window."""
+
+    expected = _WINDOWED_PAIR
+
+
+class AirportHeadToHead(Table):
+    """The same comparison for departures from one airport."""
+
+    expected = ("airport_id", "iata", *_WINDOWED_PAIR)
+
+
 class CarrierView(Strict):
     """All tables for one definition of carrier."""
 
@@ -196,6 +215,8 @@ class NationalFile(Strict):
     totals: dict[str, int]
     marketing: CarrierView
     operating: CarrierView
+    head_to_head_windows: HeadToHeadWindows
+    airport_head_to_head: AirportHeadToHead
 
 
 # --- routes/<IATA>.json ---
@@ -359,3 +380,94 @@ class PaddingFile(Strict):
     routes: PaddingRoutes
     top_route_carriers: PaddingRouteCarriers
     carriers: PaddingCarriers
+
+
+# --- model_eval.json ---
+_SCORES = (
+    "n", "observed_rate", "mean_predicted_rate", "roc_auc", "pr_auc", "log_loss", "brier",
+    "brier_skill",
+)  # fmt: skip
+
+
+class ModelMetrics(Table):
+    """Scores on the 2026 test flights for every model fitted."""
+
+    expected = (
+        "target", "model", "features", "train_window", "train_n", *_SCORES,
+        "log_loss_low", "log_loss_high", "brier_skill_low", "brier_skill_high",
+    )  # fmt: skip
+
+
+class ModelAblation(Table):
+    """What each feature group adds, on its own and on top of the other group."""
+
+    expected = (
+        "target", "model", "group", "added", "roc_auc_gain", "pr_auc_gain", "log_loss_reduction",
+        "brier_skill_gain", "brier_skill_gain_low", "brier_skill_gain_high",
+    )  # fmt: skip
+
+
+class ModelCalibration(Table):
+    """Predicted against observed rates in quantile bins."""
+
+    expected = (
+        "target", "model", "bin", "lowest_rate", "highest_rate", "mean_predicted_rate",
+        "observed_rate", "n",
+    )  # fmt: skip
+
+
+class ModelImportances(Table):
+    """Loss of skill when a group of features is shuffled."""
+
+    expected = (
+        "target", "model", "group", "roc_auc_drop", "roc_auc_drop_sd", "log_loss_increase",
+        "log_loss_increase_sd",
+    )  # fmt: skip
+
+
+class ModelSlices(Table):
+    """Scores within parts of the test set."""
+
+    expected = ("target", "model", "slice_type", "slice", "low_sample", *_SCORES)
+
+
+class ModelTuning(Table):
+    """Boosted-model settings tried on held-out weeks of the training year."""
+
+    expected = ("target", "settings", "validation_n", "log_loss", "roc_auc", "chosen")
+
+
+class BreakdownIntercept(Strict):
+    """Starting point and distance term of one target's logistic model, in log-odds."""
+
+    intercept: float
+    distance_mean: float
+    distance_scale: float
+    distance_log_odds: float
+
+
+class BreakdownContributions(Table):
+    """Log-odds added by each category, relative to the average 2025 flight."""
+
+    expected = ("target", "feature", "value", "train_n", "low_sample", "log_odds")
+
+
+class RiskBreakdown(Strict):
+    """Everything needed to recompute the logistic model's probability in the browser."""
+
+    metadata: dict[str, Any]
+    targets: dict[str, BreakdownIntercept]
+    contributions: BreakdownContributions
+
+
+class ModelEvalFile(Strict):
+    """model_eval.json"""
+
+    metadata: dict[str, Any]
+    metrics: ModelMetrics
+    ablation: ModelAblation
+    calibration: ModelCalibration
+    importances: ModelImportances
+    slices: ModelSlices
+    tuning: ModelTuning
+    risk_breakdown: RiskBreakdown

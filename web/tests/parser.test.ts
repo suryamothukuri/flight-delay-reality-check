@@ -1,0 +1,96 @@
+import { describe, expect, it } from "vitest";
+import type { AirportLabel } from "../src/exports/types";
+import { createLocalParser } from "../src/query/localParser";
+import { buildPlaceIndex } from "../src/query/places";
+
+const airport = (iata: string, municipality: string, region: string, aliases = ""): AirportLabel => ({
+  airport_id: 1, iata, aliases, name: `${municipality} Airport`, municipality, region: `US-${region}`, lat: 0, lon: 0,
+});
+const labels = [
+  airport("ORD", "Chicago", "IL"), airport("MDW", "Chicago", "IL"), airport("AUS", "Austin", "TX"),
+  airport("SAT", "San Antonio", "TX"), airport("DJT", "West Palm Beach", "FL", "PBI"),
+  airport("LGA", "New York", "NY"), airport("JFK", "New York", "NY"), airport("PDX", "Portland", "OR"),
+  airport("PWM", "Portland", "ME"), airport("DAY", "Dayton", "OH"), airport("HNL", "Honolulu, Oahu", "HI"),
+  airport("RDU", "Raleigh/Durham", "NC"), airport("STL", "St Louis", "MO"), airport("IND", "Indianapolis", "IN"),
+  airport("SEA", "Seattle", "WA"), airport("ANC", "Anchorage", "AK"), airport("JAN", "Jackson", "MS"),
+];
+const places = buildPlaceIndex(labels, ["ORD", "SEA", "LGA", "JFK", "AUS", "PDX", "MDW", "STL", "RDU", "HNL", "IND", "SAT"]);
+const { parse } = createLocalParser(places);
+
+describe("local parser", () => {
+  it.each([
+    "Chicago to Austin, Friday evening, July", // the hint in the search box
+    "Chicago to Austin, Friday evening in July",
+  ])("reads a full trip: %s", (text) => {
+    expect(parse(text)).toEqual({
+      origin: { iata: "ORD", alternatives: ["MDW"] },
+      dest: { iata: "AUS", alternatives: [] },
+      month: 7, weekday: 5, window: "afternoon_evening", hour: 18, hourIsRepresentative: true,
+      carrier: null, unresolved: [],
+    });
+  });
+
+  it.each([
+    ["early morning", "early_morning", 6], ["morning", "early_morning", 7], ["late morning", "midday", 10],
+    ["noon", "midday", 12], ["afternoon", "afternoon_evening", 16], ["evening", "afternoon_evening", 18],
+    ["late night", "late_night", 22], ["red-eye", "late_night", 23],
+  ])("maps %s to an exported window and an hour inside it", (words, window, hour) => {
+    expect(parse(`ORD to AUS ${words}`)).toMatchObject({ window, hour, unresolved: [] });
+  });
+
+  it.each([
+    ["7am", 7, "early_morning"], ["7 PM", 19, "afternoon_evening"], ["12:30 am", 0, "late_night"],
+    ["12 pm", 12, "midday"], ["18:45", 18, "afternoon_evening"],
+  ])("reads a typed time: %s", (time, hour, window) => {
+    expect(parse(`ORD to AUS at ${time}`)).toMatchObject({ hour, window, hourIsRepresentative: false });
+  });
+
+  it("does not guess whether a bare 7 is morning or evening", () => {
+    expect(parse("ORD to AUS at 7")).toMatchObject({ hour: null, window: null, unresolved: ["7"] });
+  });
+
+  it("resolves PBI to DJT and remembers the code typed", () => {
+    expect(parse("PBI to ORD").origin).toEqual({ iata: "DJT", alternatives: [], viaAlias: "PBI" });
+    expect(parse("ord to pbi").dest).toMatchObject({ iata: "DJT", viaAlias: "PBI" });
+    expect(parse("Chicago to West Palm Beach").dest?.iata).toBe("DJT");
+  });
+
+  it("tells San Antonio, Dayton and Jackson from Saturday, day and January", () => {
+    expect(parse("SAT to ORD Sat morning")).toMatchObject({ origin: { iata: "SAT" }, dest: { iata: "ORD" }, weekday: 6 });
+    expect(parse("ORD to DAY on Sunday")).toMatchObject({ dest: { iata: "DAY" }, weekday: 7 });
+    expect(parse("ORD to AUS Jan")).toMatchObject({ dest: { iata: "AUS" }, month: 1 });
+  });
+
+  it("accepts either order, codes alone, dashes and arrows", () => {
+    for (const text of ["to Austin from Chicago", "ORD AUS", "ord-aus", "ORD → AUS", "O'Hare to Austin"]) {
+      expect(parse(text)).toMatchObject({ origin: { iata: "ORD" }, dest: { iata: "AUS" }, unresolved: [] });
+    }
+    expect(parse("into Seattle")).toMatchObject({ origin: null, dest: { iata: "SEA" } });
+  });
+
+  it("reads split and punctuated city names, and a state after a city", () => {
+    expect(parse("St. Louis to Raleigh")).toMatchObject({ origin: { iata: "STL" }, dest: { iata: "RDU" } });
+    expect(parse("Honolulu to Portland, ME")).toMatchObject({ origin: { iata: "HNL" }, dest: { iata: "PWM", alternatives: [] } });
+    expect(parse("Portland to Austin").origin).toEqual({ iata: "PDX", alternatives: ["PWM"] });
+  });
+
+  it("reads airlines by name or code without mistaking 'as' for Alaska", () => {
+    expect(parse("ORD to SEA on Alaska Airlines").carrier).toBe("AS+HA");
+    expect(parse("ORD to SEA on UA").carrier).toBe("UA");
+    expect(parse("ORD to SEA as soon").carrier).toBeNull();
+  });
+
+  it("reports what it could not use", () => {
+    expect(parse("Chicgo to Austin")).toMatchObject({ origin: null, dest: { iata: "AUS" }, unresolved: ["Chicgo"] });
+    expect(parse("")).toMatchObject({ origin: null, dest: null, unresolved: [] });
+  });
+});
+
+describe("suggestions", () => {
+  it("finds airports by city, code, nickname and old code", () => {
+    expect(places.suggest("chic").map((a) => a.iata)).toEqual(["ORD", "MDW"]);
+    expect(places.suggest("pbi")[0]?.iata).toBe("DJT");
+    expect(places.suggest("nyc").map((a) => a.iata)).toEqual(["LGA", "JFK"]);
+    expect(places.suggest("x")).toEqual([]);
+  });
+});

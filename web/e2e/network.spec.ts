@@ -1,0 +1,65 @@
+import { execFileSync } from "node:child_process";
+import { expect, test } from "@playwright/test";
+import { settled, watch } from "./helpers";
+
+const routeFiles = (paths: string[]) => paths.filter((path) => path.startsWith("data/routes/"));
+
+test("a first visit downloads exactly the files that first-load.mjs adds up", async ({ page }) => {
+  const { paths, problems } = watch(page);
+  await page.goto("/");
+  await settled(page);
+  await page.waitForTimeout(500);
+  const counted: string[] = JSON.parse(execFileSync("node", ["scripts/first-load.mjs", "--list"], { encoding: "utf8" }));
+  // Headless Chrome does not always ask for the tab icon.
+  const seen = [...new Set(paths)].filter((path) => path !== "icon.svg").sort();
+  expect(seen).toEqual(counted.filter((path) => path !== "icon.svg").sort());
+  expect(problems).toEqual([]);
+});
+
+test("each origin loads one route file, once", async ({ page }) => {
+  const { paths } = watch(page);
+  await page.goto("/?origin=ORD&dest=AUS");
+  await settled(page);
+  expect(routeFiles(paths)).toEqual(["data/routes/ORD.json"]);
+  for (const view of ["Fair ranking", "Timing", "Risk model", "Map"]) {
+    await page.getByRole("tab", { name: view }).click();
+    await settled(page);
+  }
+  await page.getByRole("button", { name: "All airports" }).or(page.getByRole("button", { name: "All of ORD" })).click();
+  await page.getByRole("button", { name: "All airports" }).click();
+  await page.getByRole("button", { name: /^SLC/ }).first().click();
+  await settled(page);
+  await page.goBack();
+  await page.goBack();
+  await settled(page);
+  expect(routeFiles(paths)).toEqual(["data/routes/ORD.json", "data/routes/SLC.json"]);
+});
+
+test("site.json is always revalidated and data files carry their hash", async ({ page }) => {
+  const urls: { url: string; cache?: string }[] = [];
+  page.on("request", async (request) => {
+    if (request.url().includes("/data/")) urls.push({ url: request.url(), cache: (await request.allHeaders())["cache-control"] });
+  });
+  await page.goto("/");
+  await settled(page);
+  await page.reload();
+  await settled(page);
+  const site = urls.filter(({ url }) => url.endsWith("data/site.json"));
+  expect(site).toHaveLength(2);
+  for (const { cache } of site) expect(cache).toMatch(/max-age=0|no-cache/);
+  for (const { url } of urls.filter(({ url: u }) => !u.includes("site.json"))) expect(url).toMatch(/\?v=[0-9a-f]{12}$/);
+});
+
+test("a failed file says so and can be retried", async ({ page }) => {
+  await page.route("**/national_rankings.json*", (route) => route.fulfill({ status: 503 }), { times: 1 });
+  await page.goto("/?view=ranking");
+  await expect(page.getByRole("alert")).toContainText("did not load");
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(page.locator("button.gap-row")).toHaveCount(9);
+});
+
+test("a missing data file is not mistaken for data", async ({ page }) => {
+  await page.route("**/data/site.json", (route) => route.fulfill({ contentType: "text/html", body: "<!doctype html>" }));
+  await page.goto("/");
+  await expect(page.getByRole("alert")).toContainText("sync-data");
+});

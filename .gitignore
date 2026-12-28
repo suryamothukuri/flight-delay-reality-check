@@ -1,0 +1,23 @@
+# Data (never commit raw or derived data)
+data/
+*.duckdb
+*.duckdb.wal
+*.zip
+*.part
+
+# Secrets and environments
+.env
+.venv/
+
+# Caches and build output
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.coverage
+*.egg-info/
+build/
+dist/
+
+# OS
+.DS_Store

@@ -1,0 +1,71 @@
+# CLAUDE.md — Flight-Delay Reality Check
+
+## Goal & Audience
+Build an honest, everyday-problem data science project answering:
+*"Is the airline actually to blame for your delay—or is it the route, time of day, hub, or weather?"*
+
+Target rigor: early-career Data Scientist / Product Analyst (~1–1.5 years experience).
+Prioritize clean data engineering, Simpson's paradox / fair route-matched comparisons,
+strict zero-cost hosting (Cloudflare Pages Free + Workers AI Free later), and clear caveats
+over academic complexity.
+
+## Locked Scope (Phase 0–1)
+- **Dataset:** U.S. DOT BTS *Marketing Carrier On-Time Performance* (`Jan 2025 – Oct 2026`,
+  22 monthly files) via `https://transtats.bts.gov/PREZIP/`
+  (ZIP names seen without parentheses:
+  `On_Time_Marketing_Carrier_On_Time_Performance_Beginning_January_2018_YYYY_M.zip`; the name may
+  also appear as `(Beginning_January_2018)`, so match both and use the index link as given).
+- **Why Marketing Carrier:** `Marketing_Airline_Network` reflects the ticketed brand a traveler
+  buys, while `Operating_Airline` tracks regional operators (keep both columns).
+- **Airport Metadata:** OurAirports `airports.csv` from
+  `https://davidmegginson.github.io/ourairports-data/airports.csv` (public domain).
+  Keep `iso_country` in `US, PR, VI, GU, AS, MP`: BTS counts U.S. territories as domestic.
+- **Local database:** `data/flight_check.duckdb` (path constant lives in `src/flight_check/config.py`).
+- **Focus Scope for Exported Web JSONs:** Top 50 U.S. airports by departure volume in the
+  loaded window (keeps chunked Cloudflare Pages JSON assets well under the 25 MiB per-file limit).
+
+## Non-Negotiable Data & Engineering Rules
+1. **No raw data in git:** `data/`, `*.duckdb`, `*.zip`, `.env`, and `.venv/` stay gitignored.
+2. **Offline CI:** `pytest` and `ruff check .` must run with zero network calls, zero API keys,
+   and no dependency on `data/` (use tiny synthetic fixtures in `tests/conftest.py`).
+3. **Key time-handling quirks:**
+   - BTS times are local 24-hour `hhmm` integers/strings; `2400` represents midnight rollover
+     and must be parsed safely (never crash `strptime` or produce hour `24`).
+   - Treat `ArrDel15` (`>= 15 min` arrival delay) as the BTS on-time cutoff, and compute a
+     separate **`severe_or_cancel`** flag: `Cancelled == 1` OR `ArrDelay >= 180` (DOT's 3-hour
+     domestic refund-eligibility threshold).
+   - Keep `Diverted` and `Cancelled` distinct from operated delayed flights when computing delay
+     percentiles (`p50`, `p90`, `p95`).
+   - Use stable DOT identifiers (`OriginAirportID`, `DestAirportID`) alongside IATA codes where
+     appropriate, and handle `null` delay-cause fields cleanly (`0` only for operated `ArrDel15 == 1`
+     rows; never treat cancellations as zero-minute delays).
+4. **Target leakage rule (for Phase 2 modeling):** Pre-departure models MUST exclude post-flight
+   columns: `DepTime`, `DepDelay`, `ArrTime`, `ArrDelay`, `ArrDel15`, `ActualElapsedTime`,
+   `AirTime`, `TaxiOut`, `TaxiIn`, `CarrierDelay`, `WeatherDelay`, `NASDelay`, `SecurityDelay`,
+   `LateAircraftDelay`, `Cancelled`, `CancellationCode`, `Diverted`.
+5. **Sample-size guard:** Flag any `(origin, dest, carrier, month/season, time_window)` cell
+   with `n < 30` flights as `low_sample = true` so small-sample noise is muted in the UI.
+6. **Documented domain caveats (expose in export metadata & UI Receipts sheet):**
+   - `WeatherDelay` captures extreme weather only; non-extreme weather mixes into `NASDelay`.
+   - Domestic nonstop flights only; delay causes are self-reported by carriers.
+   - Structural carrier breaks inside `2025–2026` (Hawaiian→Alaska merger consolidation and
+     Spirit shutdown) must be annotated in monthly trend metadata.
+   - Upcoming `Jan 2027` Section 511(b) reclassification creates a future before/after schema
+     break for `CarrierDelay`.
+
+## Planned Export Contracts (Phase 1 — keep Phase 0 DuckDB schema compatible)
+1. `airports.json` — Top 50 airport metadata, lat/lon (`OurAirports`), volume, hub delay/cancel rates.
+2. `national_rankings.json` — Marketing vs. Operating carrier overall rates + monthly trend series
+   with structural-break markers.
+3. `routes/<ORIGIN>.json` — Chunked by origin airport: per `(dest, carrier, season/month, time_window)`
+   aggregates (`n`, `low_sample`, `delay_15_rate`, `severe_3hr_rate`, `cancel_rate`, `p50/p90/p95`
+   arrival delay, 5-cause share breakdown, plus day-of-week × hour risk matrix counts).
+4. `domino_chains.json` — Hourly departure late-aircraft propagation curve + curated real anonymized
+   single-aircraft day chains (`Tail_Number` sorted chronologically per flight date).
+5. `padding_trends.json` — `CRSElapsedTime` vs. `ActualElapsedTime` distributions and 2025-vs-2026
+   schedule-shift stats on high-volume routes.
+
+## Style & Workflow
+- Python `>=3.11`, strict type hints, concise docstrings, `ruff` clean, `pytest` green.
+- Small, auditable diffs. Stay in Plan Mode and ask before adding heavy dependencies.
+- Never silently swallow network errors or overwrite valid raw files with HTML error pages.

@@ -128,6 +128,17 @@ over academic complexity.
   contribute 0.0. Label it as separate from the boosted model, and as association, not cause.
 - **Airline vs. schedule:** quote the airline's gain both alone and added last, never one number.
 
+## Hosting Rules (Phase 3B, see `docs/deploy.md`)
+- **Static first:** Cloudflare Pages by direct upload. Everything must work without the AI helper.
+- **Builds:** `npm run build` has no trace of the helper; `npm run build:deploy` (`VITE_AI_HELPER=1`)
+  includes it. `check-deploy.mjs` must pass before any upload. Deploy only when the user asks.
+- **Caching:** `/assets/` and `/data/` are cached for a year, so every data request needs `?v=<hash>`;
+  only `data/site.json` is rechecked. `404.html` belongs in those two folders, never at the top
+  level, where it would switch off the fallback to `index.html`. There is no `_redirects`.
+- **AI helper:** `functions/api/parse.ts` returns place words and trip details, never numbers or
+  airport codes; our own parser resolves the places and its findings win. No logging. Emails and long
+  numbers are refused in `src/query/aiAnswer.ts`, which the browser and the Function share.
+
 ## Style & Workflow
 - Python `>=3.11`, strict type hints, concise docstrings, `ruff` clean, `pytest` green.
 - Small, auditable diffs. Stay in Plan Mode and ask before adding heavy dependencies.

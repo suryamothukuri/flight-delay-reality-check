@@ -77,3 +77,16 @@ test("a missing data file is not mistaken for data", async ({ page }) => {
   await page.goto("/");
   await expect(page.getByRole("alert")).toContainText("sync-data");
 });
+
+test("the default build has no AI helper: an unreadable question sends nothing", async ({ page }) => {
+  const { paths, problems } = watch(page);
+  await page.goto("/");
+  await page.getByRole("combobox").fill("windy city to Austin");
+  await page.getByRole("button", { name: "Check" }).click();
+  await expect(page.locator(".search-note")).toContainText("Could not use “windy city”");
+  await page.getByRole("button", { name: "Receipts and caveats" }).click();
+  await expect(page.getByRole("heading", { name: "Limits of the risk model" })).toBeVisible();
+  await expect(page.getByText("AI helper")).toHaveCount(0);
+  expect(paths.filter((path) => path.startsWith("api/") || path.includes("aiParser"))).toEqual([]);
+  expect(problems).toEqual([]);
+});

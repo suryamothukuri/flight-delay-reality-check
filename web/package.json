@@ -9,13 +9,17 @@
   "scripts": {
     "sync-data": "node scripts/sync-data.mjs",
     "dev": "vite",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p functions",
     "lint": "eslint .",
     "test": "vitest run",
     "build": "vite build",
+    "build:deploy": "VITE_AI_HELPER=1 vite build",
     "preview": "vite preview --port 4173 --strictPort",
     "size": "node scripts/first-load.mjs",
-    "e2e": "playwright test"
+    "e2e": "playwright test",
+    "check-deploy": "node scripts/check-deploy.mjs",
+    "e2e:deploy": "playwright test -c playwright.deploy.config.ts",
+    "wrangler": "npx --yes wrangler@4.177.0"
   },
   "dependencies": {
     "@fontsource-variable/anybody": "^6.0.1",

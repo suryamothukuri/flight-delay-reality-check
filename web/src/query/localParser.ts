@@ -29,6 +29,7 @@ const TIME_PHRASES: [string, DepWindow, number?][] = [
 const FILLER = new Set(
   "a an the in on at of for and by around about flight flights flying fly airline airlines air lines leaving departing going airport international my trip i am im is it next this via with to from into between nonstop direct time day s".split(" "),
 );
+const AIRPORT = new Set(["airport", "international"]);
 const FROM = new Set(["from", "leaving", "departing"]);
 const TO = new Set(["to", "into"]);
 
@@ -80,6 +81,8 @@ export function createLocalParser(places: PlaceIndex): LocalParser {
         })
         .filter((word) => normalize(word));
       const tokens = typed.map(normalize);
+      /** The place read last, and where its words ended. */
+      let last: { slot: "origin" | "dest"; end: number } | null = null;
 
       for (let i = 0; i < tokens.length; ) {
         const token = tokens[i]!;
@@ -100,9 +103,21 @@ export function createLocalParser(places: PlaceIndex): LocalParser {
           const [iata, ...alternatives] = match.iatas;
           const place: Place = { iata: iata!, alternatives };
           if (match.viaAlias) place.viaAlias = match.viaAlias;
+          // "Chicago O'Hare" names one place twice, so the second name narrows down the first.
+          const before = last && tokens.slice(last.end, i).every((word) => AIRPORT.has(word)) ? result[last.slot] : null;
+          const shared = before ? [before.iata, ...before.alternatives].filter((code) => match.iatas.includes(code)) : [];
+          if (last && before && shared.length) {
+            result[last.slot] = { ...before, ...place, iata: shared[0]!, alternatives: shared.slice(1) };
+            i += match.length;
+            last.end = i;
+            continue;
+          }
           const slot = afterTo ? "dest" : afterFrom ? "origin" : result.origin ? "dest" : "origin";
           if (result[slot]) result.unresolved.push(typed.slice(i, i + match.length).join(" "));
-          else result[slot] = place;
+          else {
+            result[slot] = place;
+            last = { slot, end: i + match.length };
+          }
           i += match.length;
           continue;
         }

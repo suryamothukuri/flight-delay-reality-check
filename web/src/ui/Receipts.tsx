@@ -78,6 +78,16 @@ export default function Receipts({ onClose }: { onClose(): void }) {
             would give the answer away.
           </p>
         </section>
+        {import.meta.env.VITE_AI_HELPER === "1" && (
+          <section>
+            <h3>The AI helper</h3>
+            <p>
+              If the search box cannot read your question, it sends those words to an AI model run by Cloudflare. The model
+              only suggests the places, day, time and airline you meant. Every number comes from the data, never from
+              the model. We do not store your question, and anything with an email address or a long number is not sent.
+            </p>
+          </section>
+        )}
         <RefundNote />
         <section>
           <h3>When refunds are due</h3>

@@ -13,6 +13,7 @@ const labels = [
   airport("PWM", "Portland", "ME"), airport("DAY", "Dayton", "OH"), airport("HNL", "Honolulu, Oahu", "HI"),
   airport("RDU", "Raleigh/Durham", "NC"), airport("STL", "St Louis", "MO"), airport("IND", "Indianapolis", "IN"),
   airport("SEA", "Seattle", "WA"), airport("ANC", "Anchorage", "AK"), airport("JAN", "Jackson", "MS"),
+  airport("BOS", "Boston", "MA"), airport("DEN", "Denver", "CO"), airport("DCA", "Washington", "DC"), airport("IAD", "Washington", "DC"),
 ];
 const places = buildPlaceIndex(labels, ["ORD", "SEA", "LGA", "JFK", "AUS", "PDX", "MDW", "STL", "RDU", "HNL", "IND", "SAT"]);
 const { parse } = createLocalParser(places);
@@ -72,6 +73,28 @@ describe("local parser", () => {
     expect(parse("St. Louis to Raleigh")).toMatchObject({ origin: { iata: "STL" }, dest: { iata: "RDU" } });
     expect(parse("Honolulu to Portland, ME")).toMatchObject({ origin: { iata: "HNL" }, dest: { iata: "PWM", alternatives: [] } });
     expect(parse("Portland to Austin").origin).toEqual({ iata: "PDX", alternatives: ["PWM"] });
+  });
+
+  it("reads a city and its airport's name as one place", () => {
+    const trip = (text: string) => { const { origin, dest, unresolved } = parse(text); return [origin?.iata, origin?.alternatives, dest?.iata, dest?.alternatives, unresolved]; };
+    expect(trip("Chicago O'Hare to Austin")).toEqual(["ORD", [], "AUS", [], []]);
+    expect(trip("Chicago Midway to Austin")).toEqual(["MDW", [], "AUS", [], []]);
+    expect(trip("from Chicago O'Hare International Airport to New York (JFK)")).toEqual(["ORD", [], "JFK", [], []]);
+    expect(trip("New York JFK to Boston")).toEqual(["JFK", [], "BOS", [], []]);
+    expect(trip("New York LaGuardia to Boston Logan")).toEqual(["LGA", [], "BOS", [], []]);
+    expect(trip("Washington Dulles to Denver")).toEqual(["IAD", [], "DEN", [], []]);
+    expect(trip("JFK New York to Denver")).toEqual(["JFK", [], "DEN", [], []]);
+    expect(trip("to Washington Reagan from Chicago airport ORD")).toEqual(["ORD", [], "DCA", [], []]);
+    expect(trip("West Palm Beach PBI to Denver")).toEqual(["DJT", [], "DEN", [], []]);
+  });
+
+  it("keeps two places apart when a word like 'to' separates them, or when they differ", () => {
+    expect(parse("Chicago Midway to Chicago O'Hare")).toMatchObject({ origin: { iata: "MDW" }, dest: { iata: "ORD" }, unresolved: [] });
+    expect(parse("Chicago to O'Hare")).toMatchObject({ origin: { iata: "ORD", alternatives: ["MDW"] }, dest: { iata: "ORD" } });
+    expect(parse("New York to JFK")).toMatchObject({ origin: { iata: "LGA" }, dest: { iata: "JFK" } });
+    expect(parse("Chicago Denver")).toMatchObject({ origin: { iata: "ORD" }, dest: { iata: "DEN" } });
+    expect(parse("ORD MDW")).toMatchObject({ origin: { iata: "ORD" }, dest: { iata: "MDW" } });
+    expect(parse("Chicago Friday O'Hare")).toMatchObject({ origin: { iata: "ORD", alternatives: ["MDW"] }, dest: { iata: "ORD" } });
   });
 
   it("reads airlines by name or code without mistaking 'as' for Alaska", () => {

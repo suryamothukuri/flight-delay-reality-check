@@ -4,6 +4,7 @@ import { records } from "../exports/table";
 import type { AirportsFile, Counts, SiteFile } from "../exports/types";
 import { count, percent } from "../lib/format";
 import { combineCauses, sumCounts } from "../lib/rates";
+import { describeQuery } from "../query/describe";
 import { createLocalParser } from "../query/localParser";
 import { buildPlaceIndex, type Airport, type PlaceIndex } from "../query/places";
 import type { ParsedQuery } from "../query/types";
@@ -29,6 +30,8 @@ const VIEW_COMPONENTS: Record<ViewId, React.ComponentType<ViewProps>> = {
   risk: lazy(() => import("../views/RiskView")),
 };
 const Receipts = lazy(() => import("../ui/Receipts"));
+/** Set only by `npm run build:deploy`. Without it, the helper is not in the build at all. */
+const AI_HELPER = import.meta.env.VITE_AI_HELPER === "1";
 
 /** Shows a reload prompt if a view fails, instead of a blank page. */
 class ViewBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
@@ -87,8 +90,14 @@ function Tabs({ view }: { view: ViewId }) {
   );
 }
 
-function SearchNote({ query, places }: { query: ParsedQuery; places: PlaceIndex }) {
+/** "asking" while the AI helper reads the question, "read" if the query is its reading. */
+type Helper = "asking" | "read" | null;
+
+function SearchNote({ query, places, helper }: { query: ParsedQuery; places: PlaceIndex; helper: Helper }) {
   const parts: ReactNode[] = [];
+  if (AI_HELPER && helper === "read") {
+    parts.push(<span key="helper">Read by an AI helper as {describeQuery(query, places).join(", ")}. Change it if that's wrong.</span>);
+  }
   for (const slot of ["origin", "dest"] as const) {
     const place = query[slot];
     if (!place) continue;
@@ -105,7 +114,8 @@ function SearchNote({ query, places }: { query: ParsedQuery; places: PlaceIndex 
       );
     }
   }
-  if (query.unresolved.length) {
+  if (AI_HELPER && helper === "asking") parts.push(<span key="asking">Reading your question</span>);
+  else if (query.unresolved.length) {
     parts.push(<span key="unresolved">Could not use “{query.unresolved.join(" ")}”. Try a city or a three-letter airport code.</span>);
   }
   return <p className="search-note" role="status">{parts}</p>;
@@ -122,6 +132,8 @@ function Ready({ site, airports }: { site: SiteFile; airports: AirportsFile }) {
   const [detail, setDetail] = useState<Detail | null>(null);
   const [receipts, setReceipts] = useState(false);
   const [lastSearch, setLastSearch] = useState<ParsedQuery | null>(null);
+  const [helper, setHelper] = useState<Helper>(null);
+  const searches = useRef(0);
   const places = useMemo(
     () => buildPlaceIndex(records(airports.airport_labels), airports.airports.map((hub) => hub.iata)),
     [airports],
@@ -149,7 +161,7 @@ function Ready({ site, airports }: { site: SiteFile; airports: AirportsFile }) {
     document.title = hub ? `${title} | Flight-Delay Reality Check` : "Flight-Delay Reality Check";
   }, [hub, title]);
 
-  const search = (query: ParsedQuery) => {
+  const show = (query: ParsedQuery) => {
     setLastSearch(query);
     const { month, weekday, window, hour, carrier } = query;
     const trip = { month, weekday, window, hour, carrier };
@@ -157,16 +169,30 @@ function Ready({ site, airports }: { site: SiteFile; airports: AirportsFile }) {
     if (!query.origin && !query.dest) navigate(trip);
     else navigate({ origin: query.origin?.iata ?? null, dest: query.dest?.iata ?? null, ...trip });
   };
+  const search = async (query: ParsedQuery, text?: string) => {
+    const mine = ++searches.current;
+    setHelper(null);
+    show(query); // Our own reading shows at once. The helper can only add to it.
+    if (!AI_HELPER || !text || !query.unresolved.length || (query.origin && query.dest)) return;
+    const address = window.location.search;
+    setHelper("asking");
+    const better = await import("../query/aiParser").then(({ askHelper }) => askHelper(text, query, parser)).catch(() => null);
+    if (mine !== searches.current) return;
+    // Someone who has moved on in the meantime keeps the page they chose.
+    const use = window.location.search === address ? better : null;
+    setHelper(use && "read");
+    if (use) show(use);
+  };
   const noteFits =
     lastSearch &&
     (lastSearch.origin === null || lastSearch.origin.iata === url.origin) &&
     (lastSearch.dest === null || lastSearch.dest.iata === url.dest) &&
-    (lastSearch.unresolved.length > 0 || [lastSearch.origin, lastSearch.dest].some((place) => place?.viaAlias || place?.alternatives.length));
+    (helper || lastSearch.unresolved.length > 0 || [lastSearch.origin, lastSearch.dest].some((place) => place?.viaAlias || place?.alternatives.length));
 
   const View = VIEW_COMPONENTS[url.view];
   const noService = hub && route && url.dest && !dest;
   const covered = !(url.origin || url.dest) || hub;
-  const note = noteFits && <SearchNote query={lastSearch} places={places} />;
+  const note = noteFits && <SearchNote query={lastSearch} places={places} helper={helper} />;
   return (
     <>
       <div className="page">

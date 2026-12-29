@@ -24,7 +24,6 @@ export interface ParsedQuery {
   unresolved: string[];
 }
 
-/** Phase 3B can add a remote parser behind this same interface. */
 export interface QueryParser {
   parse(text: string): ParsedQuery | Promise<ParsedQuery>;
 }

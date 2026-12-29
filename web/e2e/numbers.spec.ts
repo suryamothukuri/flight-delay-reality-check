@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { file, pct, rows, settled, sum, whole } from "./helpers";
+import { file, linesFrom, modelChance, pct, rows, settled, sum, whole } from "./helpers";
 
 const readout = (page: Page, name: string) => page.locator(`.glance [data-readout=${name}]`);
 
@@ -42,8 +42,9 @@ for (const iata of ["ORD", "SLC", "HNL", "SJU", "OAK"]) {
     await page.goto(`/?origin=${iata}`);
     await settled(page);
     await checkReadouts(page, c as Record<string, number>);
-    // SJU and HNL routes go through the map insets: every destination must still be drawn.
-    await expect(page.locator(".arc")).toHaveCount(route.destinations.rows.length);
+    // Every destination has a dot, those in the map insets included. Lines to or from an inset are drawn for HNL and SJU only.
+    await expect(page.locator(".dot-mark")).toHaveCount(route.destinations.rows.length);
+    await expect(page.locator(".arc")).toHaveCount(linesFrom(iata));
   });
 }
 
@@ -58,16 +59,18 @@ for (const [from, to] of [["ORD", "AUS"], ["SJU", "MCO"], ["HNL", "OGG"], ["DFW"
     await checkReadouts(page, totals(carriers) as Record<string, number>);
     await page.getByText("Show the numbers as a table").click();
     const shown = await page.locator(".data-table tbody tr").evaluateAll((list) => list.map((row) => [...row.children].slice(1).map((cell) => cell.textContent)));
-    expect(shown).toEqual(here(route.heatmap).map((row) => [
-      whole(Number(row.n)),
+    const windows = ["early_morning", "midday", "afternoon_evening", "late_night"];
+    const inOrder = here(route.heatmap).sort((a, b) => Number(a.weekday) - Number(b.weekday) || windows.indexOf(String(a.dep_window)) - windows.indexOf(String(b.dep_window)));
+    expect(shown).toEqual(inOrder.map((row) => [
+      whole(Number(row.n)), whole(Number(row.completed_n)), whole(Math.round(Number(row.cancel_rate) * Number(row.n))),
       ...["delay_15_rate", "severe_3hr_cancel_rate", "cancel_rate"].map((name) => (row[name] === null ? "n/a" : pct(Number(row[name])))),
     ]));
     await page.getByRole("tab", { name: "Fair ranking" }).click();
-    await page.getByText(`On ${from}–${to}`, { exact: true }).click();
+    await expect(page.getByRole("radio", { name: `On ${from}–${to}` })).toBeChecked();
     await page.getByText("Show the numbers as a table").click();
-    const airlines = await page.locator(".data-table tbody tr").evaluateAll((list) => list.map((row) => [...row.children].slice(1, 3).map((cell) => cell.textContent)));
+    const airlines = await page.locator(".data-table tbody tr").evaluateAll((list) => list.map((row) => [...row.children].slice(1, 4).map((cell) => cell.textContent)));
     const byN = [...carriers].sort((a, b) => Number(b.n) - Number(a.n));
-    expect(airlines).toEqual(byN.map((row) => [whole(Number(row.n)), Number(row.completed_n) ? pct(Number(row.delayed_15_n) / Number(row.completed_n)) : "n/a"]));
+    expect(airlines).toEqual(byN.map((row) => [whole(Number(row.n)), whole(Number(row.completed_n)), Number(row.completed_n) ? pct(Number(row.delayed_15_n) / Number(row.completed_n)) : "n/a"]));
   });
 }
 
@@ -78,22 +81,27 @@ test("the trip line shows July and Friday evenings separately, and the model's o
   await page.keyboard.press("Enter");
   await expect(page).toHaveURL(/origin=ORD&dest=AUS&month=7&day=5&window=afternoon_evening&hour=18$/);
   const route = file("routes/ORD.json");
-  const dest = rows(route.destinations).find((row) => row.iata === "AUS")!.dest_id;
+  const { dest_id: dest, distance } = rows(route.destinations).find((row) => row.iata === "AUS")!;
   const rate = (list: Record<string, unknown>[]) => pct(sum(list, "delayed_15_n") / sum(list, "completed_n"));
   const july = rows(route.months).filter((row) => row.dest_id === dest && String(row.year_month).endsWith("-07"));
   const friday = rows(route.heatmap).filter((row) => row.dest_id === dest && row.weekday === 5 && row.dep_window === "afternoon_evening");
   await expect(page.locator(".trip li").nth(0)).toContainText(`July ${rate(july)}`);
   await expect(page.locator(".trip li").nth(1)).toContainText(`Fridays, 3–9 PM ${rate(friday)}`);
-  // 44.8% is the fixture's independently computed 0.44814 for United.
-  await expect(page.locator("[data-trip=model]")).toContainText("Model estimate 44.8%");
-  await expect(page.locator("[data-trip=model]")).toContainText("Friday at 6 PM, standing in for 3–9 PM");
-  await expect(page.getByText("Showing ORD for Chicago.")).toBeVisible();
+  // No airline was named, so the model uses an average one.
+  const average = modelChance("is_delay_15", { origin_airport_id: route.airport_id, dest_airport_id: dest, month: 7, day_of_week: 5, departure_hour: 18 }, Number(distance));
+  await expect(page.locator("[data-trip=model]")).toContainText(`Model estimate ${Math.round(average * 10)} in 10 roughly ${pct(average, 0)}, for an average airline at 6 PM`);
+  await expect(page.locator(".search-note")).toHaveText("Showing ORD for Chicago, the busiest nonstop route. Switch to MDW");
+  // 45% is the fixture's independently computed 0.44814 for United.
+  await page.goto(`${page.url()}&carrier=UA`);
+  await expect(page.locator("[data-trip=model]")).toContainText("Model estimate 4 in 10 roughly 45%, for United at 6 PM");
 });
 
 test("the estimator matches the fixture and always shows the 2025 caveat", async ({ page }) => {
   await page.goto("/?origin=ATL&dest=LGA&view=risk&month=6&day=4&hour=17&carrier=WN");
   await settled(page);
-  await expect(page.locator("[data-estimate] .figure")).toHaveText([pct(0.53844), pct(0.05577)]);
+  await expect(page.locator("[data-estimate] .figure")).toHaveText(["about 5 in 10", "about 1 in 20"]);
+  await expect(page.locator("[data-estimate] data")).toHaveText(["roughly 54%", "roughly 5.6%"]);
+  expect(await page.locator("[data-estimate] data").evaluateAll((list) => list.map((item) => item.getAttribute("value")))).toEqual(["0.53844", "0.05577"]);
   await expect(page.locator("[data-factor=carrier]")).toContainText("2025 baseline pattern");
   const hint = page.locator(".shift");
   await expect(hint).toContainText("AS+HA Alaska + Hawaiian+6.5−0.4");
@@ -129,7 +137,7 @@ test("the airline panel splits its own flights from regional ones", async ({ pag
   await page.goto("/?view=ranking");
   await settled(page);
   await page.locator("button.gap-row", { hasText: "UA" }).click();
-  await expect(page.getByRole("dialog")).toContainText(`United flies ${pct(flights("operating", "UA") / flights("marketing", "UA"))} of these itself`);
+  await expect(page.getByRole("dialog")).toContainText(`United flies ${pct(flights("operating", "UA") / flights("marketing", "UA"))} of its ${whole(flights("marketing", "UA"))} scheduled flights itself`);
   await page.keyboard.press("Escape");
   await page.locator("button.gap-row", { hasText: "WN" }).click();
   expect(flights("operating", "WN")).toBe(flights("marketing", "WN"));

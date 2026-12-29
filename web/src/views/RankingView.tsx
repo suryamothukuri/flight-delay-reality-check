@@ -25,9 +25,10 @@ const WINDOW_OPTIONS: { value: Window; label: string }[] = [
 ];
 
 /** Gap to rivals on shared routes, months and times. Never added to a national rate. */
-function GapChart({ national, hub, route, dest, open }: { national: NationalFile } & Pick<ViewProps, "hub" | "route" | "dest" | "open">) {
+function GapChart({ national, hawaii, hub, route, dest, open }: { national: NationalFile; hawaii: boolean } & Pick<ViewProps, "hub" | "route" | "dest" | "open">) {
   const [window, setWindow] = useState<Window>("All months");
-  const [islands, setIslands] = useState<"with" | "without">("with");
+  const [picked, setIslands] = useState<"with" | "without">("with");
+  const islands = hawaii ? picked : "with"; // without its switch on screen, the filter is off
   const overall = new Map(records(national.marketing.overall).map((row) => [row.carrier, row]));
   const inter = new Map(national.metadata.matched.inter_island.carriers.map((row) => [row.carrier, row]));
   const rows = records(national.marketing.matched)
@@ -54,16 +55,23 @@ function GapChart({ national, hub, route, dest, open }: { national: NationalFile
     <>
       <div className="controls">
         <Segmented label="Months" options={WINDOW_OPTIONS} value={window} onChange={setWindow} />
-        <Segmented
-          label="Flights between Hawaiian islands"
-          options={[{ value: "with", label: "All flights" }, { value: "without", label: "Without inter-island Hawaii" }]}
-          value={islands}
-          onChange={setIslands}
-        />
+        {hawaii && (
+          <Segmented
+            label="Flights between Hawaiian islands"
+            options={[{ value: "with", label: "All flights" }, { value: "without", label: "Without inter-island Hawaii" }]}
+            value={islands}
+            onChange={setIslands}
+          />
+        )}
       </div>
       {place && here.size > 0 && (
-        <p className="readline"><span className="here-tag">Flies {place}</span> marks the airlines on your route. The gaps cover the whole country, not this route.</p>
+        <p className="readline">The gaps cover the whole country, not just {place}.</p>
       )}
+      <ul className="legend">
+        <li><i className="worse" aria-hidden="true" />More often late than rivals</li>
+        <li><i className="better" aria-hidden="true" />Less often late than rivals</li>
+        {here.size > 0 && <li><span className="here-tag">Flies {place}</span>On your route</li>}
+      </ul>
       <div className="gap-chart" role="group" aria-label="Late rate compared with rivals, in percentage points">
         <div className="gap-row head" aria-hidden="true">
           <span>Airline</span>
@@ -222,11 +230,11 @@ function LocalRates({ national, hub, route, dest, open }: { national: NationalFi
   const overall = new Map(records(national.marketing.overall).map((row) => [row.carrier, row]));
   const groups = groupBy(records(route.carriers).filter((row) => !dest || row.dest_id === dest.dest_id), (row) => row.carrier);
   const all = [...groups].map(([carrier, group]) => ({ carrier, counts: sumCounts(group) }));
-  const enough = all.filter((row) => row.counts.n >= 30);
+  const enough = all.filter((row) => row.counts.completed_n >= 30);
   const rows = enough
     .flatMap(({ carrier, counts }) => {
       const [nationwide, here] = [overall.get(carrier)?.delay_15_rate, lateRate(counts)];
-      return nationwide == null || here === null ? [] : [{ carrier, name: CARRIERS[carrier]!, n: counts.n, nationwide, here }];
+      return nationwide == null || here === null ? [] : [{ carrier, name: CARRIERS[carrier]!, n: counts.completed_n, nationwide, here }];
     })
     .sort((a, b) => a.here - b.here);
   const average = lateRate(sumCounts(all.map((row) => row.counts)));
@@ -237,12 +245,16 @@ function LocalRates({ national, hub, route, dest, open }: { national: NationalFi
   const ticks = Array.from({ length: Math.floor((high - low) / step) + 1 }, (_, i) => low + i * step);
   return (
     <>
+      <p className="readline" data-caveat>
+        <b>Not adjusted</b> for {dest ? "month or time of day" : "route, month or time of day"}: these are actual late rates over all 22 months.
+        {rows.length > 0 && all.length > rows.length && " Airlines with under 30 completed flights here are only in the table."}
+      </p>
       {rows.length > 0 ? (
         <>
           <p>{hereInWords(rows)} The line shows how far each one moves.</p>
           <ul className="legend">
             <li><i className="dot-key" aria-hidden="true" />Nationwide</li>
-            <li><i className="dot-key place" aria-hidden="true" />{dest ? place : `From ${place}`}</li>
+            <li><i className="dot-key place" aria-hidden="true" />{dest ? `${place}, your route` : `From ${place}`}</li>
           </ul>
           <div className="rate-rows" role="group" aria-label={`Late rate nationwide and ${dest ? "on" : "at"} ${place}`}>
             <div className="rate-row head" aria-hidden="true">
@@ -262,7 +274,7 @@ function LocalRates({ national, hub, route, dest, open }: { national: NationalFi
                   <span className="rate-name">
                     <b>{row.name}</b>
                     <small>{pointsHere(row.here, row.nationwide)}</small>
-                    <small>n = {count(row.n)} flights</small>
+                    <small>{count(row.n)} completed flights</small>
                     {total.partial_window && <span className="badge">Flights end {longDate(total.last_flight_date)}</span>}
                   </span>
                   <span className="rate-track" aria-hidden="true">
@@ -281,17 +293,13 @@ function LocalRates({ national, hub, route, dest, open }: { national: NationalFi
             })}
           </div>
         </>
-      ) : <p>Every airline here has under 30 flights, too few to compare. The table lists them.</p>}
-      <p className="note">
-        Actual late rates over all 22 months, {dest ? "not matched by month or time of day" : "not matched by route, month or time of day"}.
-        {rows.length > 0 && all.length > rows.length && " Airlines with under 30 flights here are only in the table."}
-      </p>
+      ) : <p>Every airline here has under 30 completed flights, too few to compare. The table lists them.</p>}
       <DataTable
         caption={`Late rate by airline, ${dest ? place : `from ${place}`}`}
-        columns={["Airline", "Flights here", "Late here", "Late nationwide"]}
+        columns={["Airline", "Scheduled here", "Completed here", "Late here", "Late nationwide"]}
         rows={all.sort((a, b) => b.counts.n - a.counts.n).map(({ carrier, counts }) => ({
           key: carrier,
-          cells: [CARRIERS[carrier], count(counts.n), percent(lateRate(counts)), percent(overall.get(carrier)?.delay_15_rate)],
+          cells: [CARRIERS[carrier], count(counts.n), count(counts.completed_n), percent(lateRate(counts)), percent(overall.get(carrier)?.delay_15_rate)],
           onSelect: () => open({ kind: "carrier", carrier }),
         }))}
       />
@@ -301,11 +309,17 @@ function LocalRates({ national, hub, route, dest, open }: { national: NationalFi
 
 type Mode = "gap" | "pair" | "here";
 
-export default function RankingView({ hub, route, dest, open }: ViewProps) {
+export default function RankingView({ airports, hub, route, dest, url, open }: ViewProps) {
   const file = useFile("national_rankings.json");
-  const [mode, setMode] = useState<Mode>("gap");
+  /** The comparison picked, and the search it was picked for. A new search starts on its own view again. */
+  const [picked, setPicked] = useState<{ mode: Mode; search: string } | null>(null);
+  const search = `${url.origin} ${url.dest}`;
+  const mode = picked?.search === search ? picked.mode : dest ? "here" : "gap";
   if (file.status !== "ready") return <Status file={file} name="national_rankings.json" what="Airline comparisons" />;
+  if (hub && url.dest && !route) return <p className="status" role="status">Loading flights</p>;
   const national = file.data;
+  const region = dest && records(airports.airport_labels).find((row) => row.airport_id === dest.dest_id)?.region;
+  const hawaii = !hub || hub.region === "US-HI" || region === "US-HI";
   const shown = mode === "here" && !hub ? "gap" : mode;
   const place = hub && (dest ? `On ${hub.iata}–${dest.iata}` : `At ${hub.iata}`);
   const title = {
@@ -325,10 +339,10 @@ export default function RankingView({ hub, route, dest, open }: ViewProps) {
             ...(place ? [{ value: "here" as const, label: place }] : []),
           ]}
           value={shown}
-          onChange={setMode}
+          onChange={(value) => setPicked({ mode: value, search })}
         />
       </div>
-      {shown === "gap" ? <GapChart national={national} hub={hub} route={route} dest={dest} open={open} />
+      {shown === "gap" ? <GapChart national={national} hawaii={hawaii} hub={hub} route={route} dest={dest} open={open} />
         : shown === "pair" ? <HeadToHeadPanel key={hub?.iata ?? "all"} national={national} hub={hub} route={route} open={open} />
         : <LocalRates national={national} hub={hub} route={route} dest={dest} open={open} />}
     </div>

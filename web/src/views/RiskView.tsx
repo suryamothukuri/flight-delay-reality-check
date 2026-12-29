@@ -2,12 +2,16 @@ import { useMemo, useState } from "react";
 import type { ViewProps } from "../app/types";
 import { useFile } from "../exports/store";
 import { records } from "../exports/table";
-import type { Destination, Hub, ModelFile, RiskTarget } from "../exports/types";
+import type { Counts, Destination, Hub, ModelFile, RiskTarget } from "../exports/types";
 import { CARRIERS } from "../lib/carriers";
-import { count, percent, percentRange, points } from "../lib/format";
+import { count, inWords, percent, percentRange, points } from "../lib/format";
+import { flightsIn, oneIn, roughly } from "../lib/odds";
+import { lateRate, sumCounts } from "../lib/rates";
 import { hourLabel, MONTHS, WEEKDAYS, windowForHour, windowInfo } from "../lib/time";
-import { carrierFor, carriersOn, sameEnds } from "../app/trip";
+import { cityOf } from "../query/places";
+import { carrierOn, carriersOn, sameEnds } from "../app/trip";
 import type { UrlState } from "../app/urlState";
+import { hourOf } from "../app/useTripScore";
 import { scoreTrip, type Trip } from "../model/risk";
 import { Canvas, CHART_TEXT, TOOLTIP } from "../ui/Canvas";
 import { DataTable } from "../ui/DataTable";
@@ -17,7 +21,7 @@ import { Segmented } from "../ui/Segmented";
 import { Status } from "../ui/Status";
 import { longDate } from "./rankingData";
 import "./risk.css";
-import { chance, oddsInWords, pointsFor, pointsInWords, SWITCHES, type Switch } from "./riskPoints";
+import { brokePattern, chance, oddsInWords, pointsFor, pointsInWords, SWITCHES, trustInWords, type Switch } from "./riskPoints";
 
 const TARGETS: { value: RiskTarget; label: string }[] = [
   { value: "is_delay_15", label: "15+ min late" },
@@ -25,7 +29,7 @@ const TARGETS: { value: RiskTarget; label: string }[] = [
 ];
 
 /** How two airlines moved after the model's training year. */
-function ShiftHint({ carrier }: { carrier: string }) {
+function ShiftHint({ carrier }: { carrier: string | null }) {
   const file = useFile("national_rankings.json");
   if (!file.data) return <Status file={file} name="national_rankings.json" what="2026 changes" />;
   const rows = file.data.metadata.matched.inter_island.carriers;
@@ -54,6 +58,9 @@ function ShiftHint({ carrier }: { carrier: string }) {
   );
 }
 
+/** The first entry in each list: nothing chosen. */
+const AVERAGE = { value: "", label: "Average" };
+
 const SWITCH_NAMES: Record<Switch, string> = { departure_hour: "Hour", month: "Month", carrier: "Airline", day_of_week: "Weekday" };
 
 function Estimator({ model, airports, hub, route, dest, url, go }: { model: ModelFile } & ViewProps) {
@@ -61,11 +68,11 @@ function Estimator({ model, airports, hub, route, dest, url, go }: { model: Mode
   const [off, setOff] = useState<ReadonlySet<string>>(new Set());
   const destinations = useMemo(() => (route ? [...records(route.destinations)].sort((a, b) => b.n - a.n) : []), [route]);
   const flown = useMemo(() => (route ? carriersOn(route, dest?.dest_id ?? null) : []), [route, dest]);
-  const { carrier: used, missing } = route && dest ? carrierFor(route, dest.dest_id, url.carrier) : { carrier: url.carrier, missing: null };
-  const carrier = used ?? "UA";
-  const month = url.month ?? 7;
-  const weekday = url.weekday ?? 5;
-  const hour = url.hour ?? (url.window ? windowInfo(url.window).representativeHour : 18);
+  // Anything the traveler has not chosen stays null: an average choice, with its switch off.
+  const { month, weekday } = url;
+  const carrier = route && dest ? carrierOn(route, dest.dest_id, url.carrier) : url.carrier;
+  const missing = url.carrier !== carrier ? url.carrier : null;
+  const hour = hourOf(url);
   const trip = hub && dest && {
     carrier, originId: hub.airport_id, destId: dest.dest_id, month, weekday, hour, distance: dest.distance,
   };
@@ -83,6 +90,8 @@ function Estimator({ model, airports, hub, route, dest, url, go }: { model: Mode
     flip(feature, true);
     go(change);
   };
+  const text = (value: number | null) => (value === null ? "" : String(value));
+  const number = (value: string) => (value === "" ? null : Number(value));
   const airlines = flown.length
     ? flown.map((row) => ({ value: row.carrier, code: row.carrier, label: CARRIERS[row.carrier]!, note: ended.has(row.carrier) ? `ended ${ended.get(row.carrier)}` : `${count(row.n)} ${row.n === 1 ? "flight" : "flights"}` }))
     : Object.entries(CARRIERS).map(([code, name]) => ({ value: code, code, label: name, note: ended.has(code) ? `ended ${ended.get(code)}` : undefined }));
@@ -92,22 +101,23 @@ function Estimator({ model, airports, hub, route, dest, url, go }: { model: Mode
         <Picker label="From" value={hub?.iata ?? null} onChange={(iata) => go({ origin: iata, dest: null })}
           options={airports.airports.map((item) => ({ value: item.iata, code: item.iata, label: item.municipality }))} />
         <Picker label="To" value={dest?.iata ?? null} placeholder={hub ? "Choose" : "From first"} onChange={(iata) => go({ dest: iata })}
-          options={destinations.map((item) => ({ value: item.iata, code: item.iata, label: item.municipality }))} />
-        <Picker label="Airline" value={carrier} onChange={(code) => pick("carrier", { carrier: code })} options={airlines} />
-        <Picker label="Month" value={String(month)} onChange={(text) => pick("month", { month: Number(text) })}
-          options={MONTHS.map((name, i) => ({ value: String(i + 1), label: name }))} />
-        <Picker label="Weekday" value={String(weekday)} onChange={(text) => pick("day_of_week", { weekday: Number(text) })}
-          options={WEEKDAYS.map((name, i) => ({ value: String(i + 1), label: name }))} />
-        <Picker label="Scheduled departure" value={String(hour)} onChange={(text) => pick("departure_hour", { hour: Number(text), window: windowForHour(Number(text)) })}
-          options={Array.from({ length: 24 }, (_, i) => ({ value: String(i), label: hourLabel(i) }))} />
+          options={destinations.map((item) => ({ value: item.iata, code: item.iata, label: cityOf(item) }))} />
+        <Picker label="Airline" value={carrier ?? ""} onChange={(code) => pick("carrier", { carrier: code || null })} options={[AVERAGE, ...airlines]} />
+        <Picker label="Month" value={text(month)} onChange={(value) => pick("month", { month: number(value) })}
+          options={[AVERAGE, ...MONTHS.map((name, i) => ({ value: String(i + 1), label: name }))]} />
+        <Picker label="Weekday" value={text(weekday)} onChange={(value) => pick("day_of_week", { weekday: number(value) })}
+          options={[AVERAGE, ...WEEKDAYS.map((name, i) => ({ value: String(i + 1), label: name }))]} />
+        <Picker label="Scheduled departure" value={text(hour)} onChange={(value) => pick("departure_hour", { hour: number(value), window: value === "" ? null : windowForHour(Number(value)) })}
+          options={[AVERAGE, ...Array.from({ length: 24 }, (_, i) => ({ value: String(i), label: hourLabel(i) }))]} />
       </div>
       {missing && (
         <p className="fallback" role="status">
-          {CARRIERS[missing]} does not fly {hub?.iata}–{dest?.iata} in this data. This estimate uses {CARRIERS[carrier]}, the busiest airline there.
+          {CARRIERS[missing]} does not fly {hub?.iata}–{dest?.iata} in this data, so this estimate uses an average airline.
         </p>
       )}
       {trip ? (
-        <Estimate model={model} trip={trip} off={off} flip={flip} reset={() => setOff(new Set())} hub={hub} dest={dest} url={url} ended={ended.get(carrier)} />
+        <Estimate model={model} trip={trip} off={off} flip={flip} reset={() => setOff(new Set())} hub={hub} dest={dest} url={url} ended={carrier ? ended.get(carrier) : undefined}
+          record={sumCounts(route ? records(route.carriers).filter((row) => row.dest_id === dest.dest_id) : [])} />
       ) : hub && !route ? (
         <p className="status" role="status">Loading flights from {hub.iata}</p>
       ) : (
@@ -138,10 +148,22 @@ interface EstimateProps {
   url: UrlState;
   /** The airline's last day of flights, if it stopped. */
   ended: string | undefined;
+  /** What really happened on this route, all airlines and dates together. */
+  record: Counts;
 }
 
 /** Both chances and the four switches. Everything here follows from the factors that scoreTrip returns. */
-function Estimate({ model, trip, off, flip, reset, hub, dest, url, ended }: EstimateProps) {
+function Estimate({ model, trip, off: switched, flip, reset, hub, dest, url, ended, record }: EstimateProps) {
+  const chosen: Record<Switch, string | null> = {
+    departure_hour: trip.hour === null ? null : hourLabel(trip.hour),
+    month: trip.month === null ? null : MONTHS[trip.month - 1]!,
+    carrier: trip.carrier === null ? null : CARRIERS[trip.carrier]!,
+    day_of_week: trip.weekday === null ? null : WEEKDAYS[trip.weekday - 1]!,
+  };
+  const open = SWITCHES.filter((feature) => chosen[feature] === null);
+  /** Choices made, then switched off by hand. */
+  const muted = SWITCHES.filter((feature) => chosen[feature] !== null && switched.has(feature));
+  const off = new Set<string>([...open, ...muted]);
   const score = (target: RiskTarget) => {
     const { factors } = scoreTrip(model.risk_breakdown, target, trip);
     const { intercept } = model.risk_breakdown.targets[target];
@@ -149,29 +171,37 @@ function Estimate({ model, trip, off, flip, reset, hub, dest, url, ended }: Esti
   };
   const late = score("is_delay_15");
   const severe = score("is_severe_3hr_or_cancel");
-  const values: Record<Switch, string> = {
-    departure_hour: hourLabel(trip.hour), month: MONTHS[trip.month - 1]!, carrier: CARRIERS[trip.carrier]!, day_of_week: WEEKDAYS[trip.weekday - 1]!,
-  };
   const factor = (feature: string) => late.factors.find((item) => item.feature === feature)!;
-  const averaged = SWITCHES.filter((feature) => off.has(feature)).map((feature) => SWITCH_NAMES[feature].toLowerCase());
+  const named = (features: Switch[]) => inWords(features.map((feature) => SWITCH_NAMES[feature].toLowerCase()));
+  const real = record.completed_n >= 30 ? lateRate(record) : null;
+  const odds = (value: number) => (
+    <dd><Figure text={oneIn(value)} /><small><data value={value.toFixed(5)}>{roughly(value)}</data></small></dd>
+  );
   return (
     <div className="estimate">
       <div>
         <dl data-estimate>
-          <div className="big"><dt>chance of landing 15+ minutes late</dt><dd><Figure text={percent(late.now)} /></dd></div>
-          <div className="second"><dt>chance of 3+ hours late or canceled</dt><dd><Figure text={percent(severe.now)} /></dd></div>
+          <div className="big"><dt>chance of landing 15+ minutes late</dt>{odds(late.now)}</div>
+          <div className="second"><dt>chance of 3+ hours late or canceled</dt>{odds(severe.now)}</div>
         </dl>
         <p role="status" className="averaged">
-          {averaged.length > 0 && (
+          {open.length > 0 && <>You have not chosen {open.length === 1 ? "one thing" : `${open.length} things`}, so this uses an average {named(open)}. </>}
+          {muted.length > 0 && (
             <>
-              With an average {averaged.join(", ").replace(/, ([^,]*)$/, " and $1")}. The full trip as picked is {percent(chance(late.intercept, late.factors, new Set()))}.{" "}
+              Switched off: {named(muted)}. With every choice on, it is {roughly(chance(late.intercept, late.factors, new Set()))}.{" "}
               <button type="button" className="link" onClick={reset}>Switch all on</button>
             </>
           )}
         </p>
+        {real !== null && (
+          <p>
+            On record, {flightsIn(real)} on {hub.iata}–{dest.iata} ({percent(real)}) landed late. The model knows each airport
+            but not this exact route, so its baseline can differ.
+          </p>
+        )}
         <p className="note">
-          {url.window && url.hour === windowInfo(url.window).representativeHour && <>{hourLabel(trip.hour)} stands in for {windowInfo(url.window).hours}. </>}
-          {ended && <>{CARRIERS[trip.carrier]}'s flights ended {ended}, so this describes a flight you can no longer book. </>}
+          {url.window && trip.hour === windowInfo(url.window).representativeHour && <>{hourLabel(trip.hour)} stands in for {windowInfo(url.window).hours}. </>}
+          {ended && <>{chosen.carrier}'s flights ended {ended}, so this describes a flight you can no longer book. </>}
           {late.factors.some((item) => !item.listed) && <>2025 had no flights for one of these choices, so it counts as average (0.0). </>}
           A guess from past patterns. It knows nothing about the weather or air traffic on the day.
         </p>
@@ -183,16 +213,17 @@ function Estimate({ model, trip, off, flip, reset, hub, dest, url, ended }: Esti
           {SWITCHES.map((feature) => {
             const on = !off.has(feature);
             const { logOdds } = factor(feature);
+            const set = chosen[feature] !== null;
             const effect = pointsInWords(pointsFor(late.intercept, late.factors, off, feature));
             return (
-              <li key={feature} data-factor={feature} className={on ? undefined : "off"}>
+              <li key={feature} data-factor={feature} className={on ? undefined : set ? "off" : "unset"}>
                 <span id={`switch-${feature}`}>{SWITCH_NAMES[feature]}</span>
-                <button type="button" role="switch" className="switch" aria-checked={on} aria-labelledby={`switch-${feature}`} aria-describedby={`points-${feature}`} onClick={() => flip(feature, !on)} />
+                <button type="button" role="switch" className="switch" aria-checked={on} aria-labelledby={`switch-${feature}`} aria-describedby={`points-${feature}`} disabled={!set} onClick={() => flip(feature, !on)} />
                 <div>
-                  <b>{values[feature]}</b>
-                  {feature === "carrier" && <em>2025 baseline pattern</em>}
+                  <b>{chosen[feature] ?? "Average"}</b>
+                  {feature === "carrier" && set && <em>2025 baseline pattern</em>}
                 </div>
-                <p id={`points-${feature}`}>{on ? <><span className="mono">×{Math.exp(logOdds).toFixed(2)}</span> odds, {effect}</> : <>Average used. Switched on, {effect}</>}</p>
+                <p id={`points-${feature}`}>{on ? <><span className="mono">×{Math.exp(logOdds).toFixed(2)}</span> odds, {effect}</> : set ? <>Average used. Switched on, {effect}</> : <>Not chosen. Pick one above to see its effect.</>}</p>
               </li>
             );
           })}
@@ -312,14 +343,16 @@ function Calibration({ model }: { model: ModelFile }) {
   const slices = records(model.slices).filter((row) => row.target === target && row.model === "boosted");
   const drift = DRIFT.flatMap((item) => {
     const row = slices.find((slice) => slice.slice === item.slice);
-    return row ? [{ ...item, row }] : [];
+    return row && brokePattern(row) ? [{ ...item, row }] : [];
   });
+  const boosted = rows.filter((row) => row.model === "boosted");
   const most = Math.max(...drift.flatMap(({ row }) => [row.observed_rate, row.mean_predicted_rate])) * 1.1;
   return (
     <>
       <div className="controls">
         <Segmented label="Outcome" options={TARGETS} value={target} onChange={setTarget} />
       </div>
+      <p className="lede">{trustInWords(boosted, target === "is_delay_15" ? "late" : "3+ hours late or canceled")}</p>
       <div className="card risk-card accuracy">
         <div>
           <div className="accuracy-head">
@@ -333,12 +366,13 @@ function Calibration({ model }: { model: ModelFile }) {
           <Canvas
             option={option}
             height={400}
-            label={`Calibration on January to October 2026: predicted against actual rates in 10 groups for two models. ${rows.filter((row) => row.model === "boosted").map((row) => `${percent(row.mean_predicted_rate)} predicted, ${percent(row.observed_rate)} happened`).join("; ")}.`}
+            label={`Calibration on January to October 2026: predicted against actual rates in 10 groups for two models. ${boosted.map((row) => `${percent(row.mean_predicted_rate)} predicted, ${percent(row.observed_rate)} happened`).join("; ")}.`}
           />
           <p className="note">Flights of January to October 2026, in 10 equal groups from lowest to highest predicted risk. On the thin gray diagonal, predictions match reality.</p>
         </div>
         <div className="broke">
           <h3>Where 2026 broke the 2025 pattern</h3>
+          {!drift.length && <p>None of the groups we checked missed by enough to matter.</p>}
           <ul className="drift">
             {drift.map(({ slice, label, row }) => (
               <li key={slice}>
@@ -352,7 +386,7 @@ function Calibration({ model }: { model: ModelFile }) {
               </li>
             ))}
           </ul>
-          <p className="note">Boosted model. The blue ring is the prediction and the navy dot is what happened.</p>
+          <p className="note">Boosted model, listed only if it missed by a fifth or more.{drift.length > 0 && " The blue ring is the prediction and the navy dot is what happened."}</p>
         </div>
       </div>
       <DataTable

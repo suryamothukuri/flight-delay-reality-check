@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { file, pct, rows, settled, watch } from "./helpers";
+import { file, modelChance, pct, rows, settled, watch, whole } from "./helpers";
 
 type Row = Record<string, unknown>;
 const open = async (page: Page, url: string) => {
@@ -15,19 +15,26 @@ const DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"
 const HOURS: Row = { early_morning: "5–9 AM", midday: "9 AM–3 PM", afternoon_evening: "3–9 PM", late_night: "9 PM–5 AM" };
 const RATES = { "15+ min late": "delay_15_rate", "3+ hours late or canceled": "severe_3hr_cancel_rate", Canceled: "cancel_rate" };
 
-test("Lowest and Highest come from slots with 30+ flights, for all three measures", async ({ page }) => {
-  for (const [from, to] of [["IND", "EWR"], ["ORD", "AUS"], ["IND", "AUS"]] as const) {
+test("Lowest and Highest come from slots with 100+ flights, or 30+ and marked as rough, for all three measures", async ({ page }) => {
+  for (const [from, to] of [["IND", "EWR"], ["ORD", "AUS"], ["IND", "AUS"], ["LAX", "BZN"]] as const) {
     await open(page, `/?origin=${from}&dest=${to}&view=timing`);
     const cells = byRoute(from, to, "heatmap");
     for (const [label, rate] of Object.entries(RATES)) {
       await page.locator(".segmented").getByText(label, { exact: true }).click();
-      const solid = cells.filter((row) => Number(row.n) >= 30 && row[rate] !== null);
+      // The flights behind each rate: completed, completed plus canceled, or all scheduled.
+      const basis = (row: Row) => (rate === "cancel_rate" ? Number(row.n) : Number(row.completed_n) + (rate === "delay_15_rate" ? 0 : Math.round(Number(row.cancel_rate) * Number(row.n))));
+      const usable = cells.filter((row) => Number(row.n) >= 30 && row[rate] !== null);
+      const plenty = usable.filter((row) => basis(row) >= 100);
+      const solid = plenty.length > 1 ? plenty : usable;
+      await expect(page.locator(".extremes-side .note"), `${from}–${to} ${label}`).toHaveCount(plenty.length > 1 ? 0 : 1);
       const values = solid.map((row) => Number(row[rate]));
       for (const [kind, value] of [["lowest", Math.min(...values)], ["highest", Math.max(...values)]] as const) {
         const card = page.locator(`[data-extreme=${kind}]`);
         const names = solid.filter((row) => row[rate] === value).map((row) => `${DAYS[Number(row.weekday) - 1]}, ${HOURS[String(row.dep_window)]}`);
         await expect(card.locator(".figure")).toHaveText(pct(value));
-        expect(names).toContain((await card.locator("dt b").textContent())!.replaceAll("\u00a0", " "));
+        const shown = (await card.locator("dt b").textContent())!.replaceAll("\u00a0", " ");
+        expect(names).toContain(shown);
+        await expect(card.locator("small")).toContainText(`of ${whole(basis(solid.filter((row) => row[rate] === value)[names.indexOf(shown)]!))} `);
       }
     }
   }
@@ -73,10 +80,10 @@ test("windows without flights are dropped and named, and the hourly switch belon
 test("each measure shows its own numeric ranges", async ({ page }) => {
   await open(page, "/?origin=ORD&dest=AUS&view=timing");
   const legend = page.locator(".heat .legend li");
-  await expect(legend).toHaveText(["under 12%", "12–18%", "18–24%", "24–32%", "32% or more"]);
+  await expect(legend).toHaveText(["under 12%", "12–16%", "16–20%", "20–24%", "24–28%", "28–32%", "32–40%", "40–50%", "50% or more", "under 100 flights"]);
   for (const label of ["3+ hours late or canceled", "Canceled"]) {
     await page.locator(".segmented").getByText(label, { exact: true }).click();
-    await expect(legend).toHaveText(["under 1%", "1–2%", "2–4%", "4–8%", "8% or more"]);
+    await expect(legend).toHaveText(["under 1%", "1–2%", "2–3%", "3–4%", "4–6%", "6–8%", "8–12%", "12–16%", "16% or more", "under 100 flights"]);
   }
 });
 
@@ -194,24 +201,16 @@ test.describe("touch", () => {
 });
 
 test("switches recalculate both chances and every badge", async ({ page }) => {
-  const risk = file("model_eval.json").risk_breakdown;
   const route = file("routes/IND.json");
   const dest = rows(route.destinations).find((row) => row.iata === "MCO")!;
-  const table = rows(risk.contributions);
   const TRIP: Row = { departure_hour: 18, month: 7, carrier: "WN", day_of_week: 5, origin_airport_id: route.airport_id, dest_airport_id: dest.dest_id };
   // Worked out here from the exported table, not with the site's code.
-  const expected = (target: string, off: string[]) => {
-    const scale = risk.targets[target];
-    let sum = scale.intercept + (scale.distance_log_odds * (Number(dest.distance) - scale.distance_mean)) / scale.distance_scale;
-    for (const [feature, value] of Object.entries(TRIP)) {
-      if (!off.includes(feature)) sum += Number(table.find((row) => row.target === target && row.feature === feature && String(row.value) === String(value))!.log_odds);
-    }
-    return 1 / (1 + Math.exp(-sum));
-  };
+  const expected = (target: string, off: string[]) => modelChance(target, Object.fromEntries(Object.entries(TRIP).filter(([feature]) => !off.includes(feature))), Number(dest.distance));
+  const shown = () => page.locator("[data-estimate] data").evaluateAll((list) => list.map((item) => item.getAttribute("value")));
   const names = { departure_hour: "Hour", month: "Month", carrier: "Airline", day_of_week: "Weekday" };
   await open(page, "/?origin=IND&dest=MCO&month=7&day=5&window=afternoon_evening&hour=18&carrier=WN&view=risk");
   const check = async (off: string[]) => {
-    await expect(page.locator("[data-estimate] .figure")).toHaveText([pct(expected("is_delay_15", off)), pct(expected("is_severe_3hr_or_cancel", off))]);
+    await expect.poll(shown).toEqual([expected("is_delay_15", off).toFixed(5), expected("is_severe_3hr_or_cancel", off).toFixed(5)]);
     for (const feature of Object.keys(names)) {
       const others = off.filter((name) => name !== feature);
       const points = Math.round((expected("is_delay_15", others) - expected("is_delay_15", [...others, feature])) * 100);
@@ -220,7 +219,7 @@ test("switches recalculate both chances and every badge", async ({ page }) => {
   };
   const off: string[] = [];
   await check(off);
-  await expect(page.locator("[data-trip=model] .figure")).toHaveText(pct(expected("is_delay_15", [])));
+  await expect(page.locator("[data-trip=model]")).toContainText(`roughly ${pct(expected("is_delay_15", []), 0)}, for Southwest at 6 PM`);
   const navy = await page.getByRole("switch", { name: "Hour" }).evaluate((button) => getComputedStyle(button).backgroundColor);
   expect(navy).toBe("rgb(26, 20, 70)");
   for (const [feature, name] of Object.entries(names)) {
@@ -229,7 +228,7 @@ test("switches recalculate both chances and every badge", async ({ page }) => {
     off.push(feature);
     await check(off);
   }
-  await expect(page.locator(".averaged")).toContainText(`With an average hour, month, airline and weekday. The full trip as picked is ${pct(expected("is_delay_15", []))}.`);
+  await expect(page.locator(".averaged")).toContainText(`Switched off: hour, month, airline and weekday. With every choice on, it is roughly ${pct(expected("is_delay_15", []), 0)}.`);
   await expect(page.locator(".factors")).toContainText("Points do not add up.");
   await page.getByRole("button", { name: "Switch all on" }).click();
   await check([]);
@@ -253,15 +252,15 @@ test("the airline list matches the route, and Spirit is marked as ended", async 
   }
 });
 
-test("a link with an airline that does not fly the route uses the busiest one, in the top card too", async ({ page }) => {
+test("an airline that does not fly the route counts as average, in the top card too", async ({ page }) => {
   const trip = "/?origin=IND&dest=EWR&month=7&day=5&window=afternoon_evening&hour=18&view=risk";
   await open(page, trip);
-  const busiest = await page.locator("[data-estimate] .figure").first().textContent();
+  const average = await page.locator("[data-estimate] data").first().getAttribute("value");
   await open(page, `${trip}&carrier=DL`);
-  await expect(page.locator(".fallback")).toHaveText("Delta does not fly IND–EWR in this data. This estimate uses United, the busiest airline there.");
-  await expect(page.locator("[data-estimate] .figure").first()).toHaveText(busiest!);
-  await expect(page.locator("[data-trip=model]")).toContainText("United (busiest here, as Delta does not fly this route)");
-  await expect(page.locator("[data-trip=model] .figure")).toHaveText(busiest!);
+  await expect(page.locator(".fallback")).toHaveText("Delta does not fly IND–EWR in this data, so this estimate uses an average airline.");
+  await expect(page.locator("[data-estimate] data").first()).toHaveAttribute("value", average!);
+  await expect(page.getByRole("switch", { name: "Airline" })).toBeDisabled();
+  await expect(page.locator("[data-trip=model]")).toContainText(`roughly ${pct(Number(average), 0)}, for an average airline`);
   await open(page, `${trip}&carrier=NK`);
   await expect(page.locator(".fallback")).toHaveCount(0);
   await expect(page.locator(".estimate")).toContainText("Spirit's flights ended May 1, 2026");

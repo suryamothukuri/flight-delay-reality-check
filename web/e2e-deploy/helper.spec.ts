@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { headerGaps } from "../e2e/helpers";
 
 const ask = async (page: Page, text: string) => {
   await page.getByRole("combobox").fill(text);
@@ -19,10 +20,68 @@ test.beforeEach(async ({ page }, info) => {
 test("reads a question our own parser cannot, and says so", async ({ page }) => {
   const sent = calls(page);
   await ask(page, "windy city to Austin");
-  await expect(note(page)).toContainText("Read by an AI helper as Chicago ORD to Austin AUS, Friday. Change it if that's wrong.");
+  await expect(note(page)).toContainText("Read by an AI helper as Chicago ORD to Austin AUS. Change it if that's wrong.");
   await expect(page).toHaveURL(/origin=ORD&dest=AUS/);
-  await expect(page).toHaveURL(/day=5/);
+  await expect(page).not.toHaveURL(/day=/); // the helper answered Friday, which the question never said
   expect(sent).toEqual(['{"text":"windy city to Austin"}']);
+});
+
+test("the helper's note keeps twice its old room above the title, and overlaps nothing", async ({ page }) => {
+  for (const [width, height, line, pill] of [[1440, 780, 10, 20], [390, 844, 20, 24]] as const) {
+    await page.setViewportSize({ width, height });
+    await page.goto("/");
+    await ask(page, "windy city to Austin");
+    await expect(note(page)).toContainText("Read by an AI helper as");
+    await expect(page.locator(".glance")).toBeVisible();
+    const { aboveNote, aboveTitle, belowTitle, aboveCard } = await headerGaps(page);
+    expect(aboveNote, `above the note at ${width}px`).toBeCloseTo(line, 0);
+    expect(aboveTitle, `above the title at ${width}px`).toBeCloseTo(2 * pill, 0);
+    expect(Math.min(belowTitle, aboveCard), `below the title at ${width}px`).toBeGreaterThan(0);
+  }
+});
+
+test("days, months, times and airlines the helper makes up never reach the page", async ({ page, request, baseURL }) => {
+  await ask(page, "from the mile high city to the big apple");
+  await expect(note(page)).toContainText(/Read by an AI helper as Denver DEN to New York (LGA|JFK|EWR)\. Change it/);
+  await expect(page).toHaveURL(/origin=DEN/);
+  await expect(page).not.toHaveURL(/(day|month|window|hour|carrier)=/);
+  await page.clock.setFixedTime(new Date(2026, 11, 29, 12)); // a Tuesday
+  await page.goto("/");
+  await ask(page, "from beantown to the windy city tomorrow");
+  await expect(note(page)).toContainText("Read by an AI helper as Boston BOS to Chicago ORD, Wednesday, December. Change it");
+  await expect(page).toHaveURL(/month=12&day=3/);
+  await expect(page).not.toHaveURL(/(window|hour|carrier)=/);
+  // The endpoint strips them too, whoever asks.
+  const response = await request.post("/api/parse", { data: { text: "from the mile high city to the big apple" }, headers: { Origin: baseURL!, "X-Test-Visitor": "grounding" } });
+  expect(await response.json()).toEqual({ answer: { origin: "Denver", dest: "New York", weekday: null, month: null, window: null, hour: null, carrier: null } });
+});
+
+test("a state never turns into the airline that shares its name", async ({ page, request, baseURL }) => {
+  await ask(page, "Seatle to Alaska");
+  await expect(note(page)).toContainText("Read by an AI helper as");
+  await expect(page).toHaveURL(/\?origin=SEA&state=AK$/);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Where in Alaska are you flying to?");
+  await page.goto("/");
+  await ask(page, "Honolul to American Samoa");
+  await expect(page).toHaveURL(/\?origin=HNL&dest=PPG$/);
+  for (const text of ["Seatle to Alaska", "Honolul to American Samoa"]) {
+    const response = await request.post("/api/parse", { data: { text }, headers: { Origin: baseURL!, "X-Test-Visitor": "states" } });
+    expect((await response.json()).answer, text).toMatchObject({ carrier: null });
+  }
+});
+
+test("is never asked about a state our own parser can read", async ({ page }) => {
+  const sent = calls(page);
+  for (const [text, url] of [
+    ["Seattle to Alaska", /origin=SEA&state=AK$/], ["Chicago to Florida", /origin=ORD&state=FL$/], ["Chicago to Puerto Rico", /origin=ORD&dest=SJU$/],
+    ["Indianapolis to Hawaii", /origin=IND&state=HI$/], ["Honolulu to American Samoa", /origin=HNL&dest=PPG$/], ["to Alaska", /\?state=AK$/],
+    ["flying United from Chicago to Florida Friday morning", /origin=ORD&state=FL&day=5.*carrier=UA$/],
+  ] as const) {
+    await ask(page, text);
+    await expect(page).toHaveURL(url);
+    await page.waitForTimeout(200);
+  }
+  expect(sent).toEqual([]);
 });
 
 test("is not asked when our own parser can read the question, or for personal details", async ({ page }) => {

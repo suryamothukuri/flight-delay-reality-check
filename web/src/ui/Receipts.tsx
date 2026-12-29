@@ -54,7 +54,7 @@ export default function Receipts({ onClose }: { onClose(): void }) {
           <h3>Changes inside the data</h3>
           <dl>
             <dt><span className="mono">PBI</span> became <span className="mono">DJT</span></dt>
-            <dd>West Palm Beach changed code on August 1, 2026. We group by DOT airport ID <span className="mono">14027</span>, so it stays one airport. It ranks 53rd by departures, outside the Top 50 we cover as origins.</dd>
+            <dd>West Palm Beach changed code on August 18, 2026. DOT's files use the new code for all of August. We group by DOT airport ID <span className="mono">14027</span>, so it stays one airport. It ranks 53rd by departures, outside the Top 50 we cover as origins.</dd>
             <dt><span className="mono">HA</span> became <span className="mono">AS</span></dt>
             <dd>Hawaiian flights are filed under Alaska from January 1, 2026, so we combine the two throughout.</dd>
             <dt>Alaska aircraft numbers</dt>

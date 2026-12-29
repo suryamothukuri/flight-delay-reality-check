@@ -25,6 +25,16 @@ describe("scoreTrip", () => {
     expect(dest).toMatchObject({ logOdds: 0, listed: false });
   });
 
+  it("counts a choice nobody made as average: exactly 0.0, for each of the four", () => {
+    const { trip } = cases[0]!;
+    for (const [feature, key] of [["carrier", "carrier"], ["month", "month"], ["day_of_week", "weekday"], ["departure_hour", "hour"]] as const) {
+      const { factors } = scoreTrip(breakdown, "is_delay_15", { ...trip, [key]: null });
+      expect(factors.find((item) => item.feature === feature)).toEqual({ feature, value: null, logOdds: 0, listed: true });
+      const others = scoreTrip(breakdown, "is_delay_15", trip).factors.filter((item) => item.feature !== feature);
+      expect(factors.filter((item) => item.feature !== feature)).toEqual(others);
+    }
+  });
+
   const real = new URL("../../data/exports/model_eval.json", import.meta.url);
   it.skipIf(!existsSync(real))("agrees with the real export for every listed category (local only)", () => {
     const risk = (JSON.parse(readFileSync(real, "utf8")) as ModelFile).risk_breakdown;

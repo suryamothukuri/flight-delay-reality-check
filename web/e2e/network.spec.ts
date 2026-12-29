@@ -13,8 +13,8 @@ test("a first visit downloads exactly the files that first-load.mjs adds up", as
   await page.waitForTimeout(500);
   const counted: string[] = JSON.parse(execFileSync("node", ["scripts/first-load.mjs", "--list"], { encoding: "utf8" }));
   // Headless Chrome does not always ask for the tab icon.
-  const seen = [...new Set(paths)].filter((path) => path !== "icon.svg").sort();
-  expect(seen).toEqual(counted.filter((path) => path !== "icon.svg").sort());
+  const seen = [...new Set(paths)].filter((path) => path !== "favicon.svg").sort();
+  expect(seen).toEqual(counted.filter((path) => path !== "favicon.svg").sort());
   expect(problems).toEqual([]);
   await page.close();
 });

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { lateTier } from "../src/lib/colors";
 import { count, minutes, percent, points, signedMinutes } from "../src/lib/format";
-import { hourLabel, shortMonth, windowForHour } from "../src/lib/time";
+import { hourLabel, monthsOnce, shortMonth, windowForHour } from "../src/lib/time";
 
 describe("formatting", () => {
   it("formats counts, rates, points and minutes", () => {
@@ -29,6 +29,12 @@ describe("formatting", () => {
     expect(shortMonth("2026-10")).toBe("Oct 2026");
   });
 
+  it("finds the calendar months the data holds only once", () => {
+    expect([...monthsOnce({ first_month: "2025-01", last_month: "2026-10" })]).toEqual([[11, "Nov 2025"], [12, "Dec 2025"]]);
+    expect(monthsOnce({ first_month: "2025-01", last_month: "2026-12" }).size).toBe(0);
+    expect([...monthsOnce({ first_month: "2025-11", last_month: "2026-02" }).values()]).toEqual(["Nov 2025", "Dec 2025", "Jan 2026", "Feb 2026"]);
+  });
+
   it("puts hours in the export's windows", () => {
     expect([4, 5, 8, 9, 14, 15, 20, 21, 0].map(windowForHour)).toEqual([
       "late_night", "early_morning", "early_morning", "midday", "midday",
@@ -37,6 +43,6 @@ describe("formatting", () => {
   });
 
   it("puts a rate on a color step's lower edge into that step", () => {
-    expect([0, 0.1199, 0.12, 0.18, 0.24, 0.32, 1].map(lateTier)).toEqual([0, 0, 1, 2, 3, 4, 4]);
+    expect([0, 0.1199, 0.12, 0.16, 0.2, 0.24, 0.28, 0.32, 0.4, 0.5, 1].map(lateTier)).toEqual([0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 8]);
   });
 });

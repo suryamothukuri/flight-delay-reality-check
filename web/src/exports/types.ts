@@ -39,6 +39,9 @@ export interface SiteFile {
   files: Record<string, string>;
 }
 
+/** Flights by origin, destination and airline, written by scripts/sync-data.mjs. Origins are the Top 50. */
+export type RouteIndex = Record<string, Record<string, Record<string, number>>>;
+
 export interface Rates {
   delay_15_rate: number | null;
   severe_3hr_cancel_rate: number | null;

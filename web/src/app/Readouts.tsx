@@ -3,7 +3,7 @@ import { count, percent } from "../lib/format";
 import { Figure } from "../ui/Figure";
 import { cancelRate, lateRate, threeHourLateCount, threeHourLateRate } from "../lib/rates";
 
-/** The three headline rates, each with the counts behind it. */
+/** The three headline rates, each with the counts behind it. They always cover every airline. */
 export function Readouts({ counts }: { counts: Counts }) {
   return (
     <dl className="readouts">

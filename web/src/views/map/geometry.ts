@@ -3,8 +3,11 @@ import { geoInterpolate, geoPath } from "d3-geo";
 import { merge, mesh } from "topojson-client";
 import type { GeometryCollection, Topology } from "topojson-specification";
 import states from "us-atlas/states-10m.json";
+import { inInset, type GeoPlace } from "./lines";
 
-/** The part of the projected plane that holds every state and territory. */
+export type XY = [number, number];
+
+/** The part of the projected plane that holds every state and territory. The map adds a line of box names below it. */
 export const VIEW_BOX = { x: 20, y: 2, width: 920, height: 508 };
 
 const projection = geoAlbersUsaTerritories().scale(1070).translate([480, 250]);
@@ -12,23 +15,46 @@ const topology = states as unknown as Topology<{ states: GeometryCollection }>;
 const draw = geoPath(projection);
 
 type States = Parameters<typeof merge>[1];
-export const LAND = draw(merge(topology, topology.objects.states.geometries as States)) ?? "";
+const landOf = (keep: (id: string) => boolean) =>
+  draw(merge(topology, topology.objects.states.geometries.filter((shape) => keep(String(shape.id))) as States)) ?? "";
+/** Census codes of the islands that are drawn only when a route goes there. */
+const SAMOA = ["60"], GUAM = ["66", "69"]; // 69 is the Northern Mariana Islands, in the same box
+export const LAND = landOf((id) => ![...SAMOA, ...GUAM].includes(id));
 /** Borders between states only. The white land against the sky already draws the coast. */
 export const STATE_LINES = draw(mesh(topology, topology.objects.states, (a, b) => a !== b)) ?? "";
-/** One closed frame around each of Alaska, Hawaii, Puerto Rico, Guam and American Samoa. */
-export const INSET_FRAMES = projection.getCompositionBorders();
-
-export interface GeoPlace {
-  lat: number;
-  lon: number;
-  region: string;
-}
-export type XY = [number, number];
-
 export const project = (place: GeoPlace): XY | null => projection([place.lon, place.lat]) as XY | null;
 
-/** Alaska, Hawaii and the territories are drawn in insets, moved and rescaled. */
-const inInset = (region: string) => /^US-(AK|HI)$/.test(region) || !region.startsWith("US-");
+export interface Inset {
+  name: string;
+  frame: string;
+  /** Where the name goes: under the box, over it, or to its right where other boxes are above and below. */
+  label: { at: "below" | "above" | "right"; x: number; y: number; anchor: "start" | "end" };
+  /** Drawn only if a route goes to one of these regions. Boxes without it are always there. */
+  only?: { regions: RegExp; land: string };
+}
+const frames = projection.getCompositionBorders().split(/(?=M)/).map((path) => {
+  const numbers = path.match(/-?[\d.]+/g)!.map(Number);
+  const [xs, ys] = [0, 1].map((side) => numbers.filter((_, i) => i % 2 === side)) as [number[], number[]];
+  return { path, left: Math.min(...xs), right: Math.max(...xs), top: Math.min(...ys), bottom: Math.max(...ys) };
+});
+/** The frame around a point, whatever order the library lists them in. */
+function inset(name: string, point: XY, at: Inset["label"]["at"], anchor: "start" | "end" = "start", only?: Inset["only"]): Inset {
+  const [x, y] = projection(point) as XY;
+  const box = frames.find((frame) => x > frame.left && x < frame.right && y > frame.top && y < frame.bottom)!;
+  const label = {
+    below: { x: anchor === "end" ? box.right : box.left, y: box.bottom },
+    above: { x: box.left, y: box.top },
+    right: { x: box.right + 6, y: (box.top + box.bottom) / 2 },
+  }[at];
+  return { name, frame: box.path, label: { ...label, at, anchor }, only };
+}
+export const INSETS: Inset[] = [
+  inset("Alaska", [-150, 64], "below"),
+  inset("Hawaii", [-157, 20.8], "below"),
+  inset("Puerto Rico and U.S. Virgin Islands", [-66.4, 18.2], "below", "end"),
+  inset("Guam", [144.8, 13.5], "above", "start", { regions: /^(?:GU|MP)-/, land: landOf((id) => GUAM.includes(id)) }),
+  inset("American Samoa", [-170.7, -14.3], "right", "start", { regions: /^AS-/, land: landOf((id) => SAMOA.includes(id)) }),
+];
 
 /** A great circle within the lower 48; elsewhere a screen-space curve, since insets are not true positions. */
 export function routePath(from: GeoPlace, to: GeoPlace): string | null {
@@ -53,7 +79,7 @@ export interface Label {
   anchor: "start" | "end" | "middle";
 }
 
-type Box = [number, number, number, number];
+export type Box = [number, number, number, number];
 const apart = (a: Box, b: Box) => a[2] < b[0] || a[0] > b[2] || a[3] < b[1] || a[1] > b[3];
 
 /** Places labels in priority order around their dots, skipping any that would overlap. */

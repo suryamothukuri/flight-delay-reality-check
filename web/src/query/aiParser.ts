@@ -1,5 +1,6 @@
 import { windowForHour, windowInfo } from "../lib/time";
 import { cleanAnswer, refusal, type AiAnswer } from "./aiAnswer";
+import { ground } from "./grounding";
 import type { LocalParser } from "./localParser";
 import type { ParsedQuery, Place } from "./types";
 
@@ -29,11 +30,17 @@ const same = (a: Place, b: Place | null) => !!b && (a.iata === b.iata || a.alter
 
 /**
  * Adds the helper's reading to our own. Ours wins wherever it found something, and the helper's places only count if
- * our parser knows them. Null if that does not add an airport, or if the two readings disagree.
+ * our parser knows them. A day, month, time or airline only counts if the question mentions one. Null if that does not
+ * add an airport, or if the two readings disagree.
  */
-export function merge(text: string, own: ParsedQuery, answer: AiAnswer, parser: LocalParser): ParsedQuery | null {
+export function merge(text: string, own: ParsedQuery, given: AiAnswer, parser: LocalParser): ParsedQuery | null {
+  const answer = ground(text, given);
+  if (!answer) return null;
   const origin = answer.origin ? parser.parse(`from ${answer.origin}`).origin : null;
-  const dest = answer.dest ? parser.parse(`to ${answer.dest}`).dest : null;
+  const end = answer.dest ? parser.parse(`to ${answer.dest}`) : null;
+  // A state typed by the person stays, whatever city the helper suggests inside it.
+  const dest = own.state ? null : (end?.dest ?? null);
+  const state = own.dest ? undefined : (own.state ?? (dest ? undefined : end?.state));
   let ends: Pick<ParsedQuery, "origin" | "dest">;
   if (own.origin) {
     // Unless "from" stands before it, our parser takes the first place it knows as the start, which may be wrong.
@@ -46,16 +53,19 @@ export function merge(text: string, own: ParsedQuery, answer: AiAnswer, parser: 
     if (dest && !same(own.dest, dest)) return null;
     ends = { origin, dest: own.dest };
   } else ends = { origin, dest };
-  const found = (query: Pick<ParsedQuery, "origin" | "dest">) => Number(!!query.origin) + Number(!!query.dest);
-  if (found(ends) <= found(own) || ends.origin?.iata === ends.dest?.iata) return null;
+  const found = (query: Pick<ParsedQuery, "origin" | "dest" | "state">) => Number(!!query.origin) + Number(!!(query.dest || query.state));
+  if (found({ ...ends, state }) <= found(own) || (ends.origin && ends.origin.iata === ends.dest?.iata)) return null;
 
   const window = answer.hour !== null ? windowForHour(answer.hour) : answer.window;
   const time = own.window || !window
     ? { window: own.window, hour: own.hour, hourIsRepresentative: own.hourIsRepresentative }
     : { window, hour: answer.hour ?? windowInfo(window).representativeHour, hourIsRepresentative: answer.hour === null };
   return {
-    ...ends, ...time,
-    weekday: own.weekday ?? answer.weekday, month: own.month ?? answer.month, carrier: own.carrier ?? answer.carrier,
+    ...ends, ...(state && !ends.dest && { state }), ...time,
+    // A date or holiday gives no weekday, and "the best day" asks for one, so an answer here would be made up.
+    weekday: own.weekday ?? (own.exactDate || own.asksWhen ? null : answer.weekday),
+    month: own.month ?? answer.month, carrier: own.carrier ?? answer.carrier,
+    ...(own.exactDate && { exactDate: true }), ...(own.asksWhen && { asksWhen: true }),
     unresolved: [],
   };
 }

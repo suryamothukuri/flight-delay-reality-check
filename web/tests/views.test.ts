@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { drivers, oneIn, summarize, type SummaryInput } from "../src/app/summary";
-import { axisTicks, blamedWords, isRegional, nextDay, oldCodes, overnight, peakLabels, tiedPeaks } from "../src/views/dominoData";
+import { summarize, type SummaryInput } from "../src/app/summary";
+import { oneIn, roughly } from "../src/lib/odds";
+import { clockLabel } from "../src/lib/time";
+import { axisTicks, blamedWords, chainNote, cityFinder, isRegional, nextDay, oldCodes, openingChain, overnight, peakLabels, tiedPeaks } from "../src/views/dominoData";
 import { hereInWords, longDate, pointsHere, rateBounds } from "../src/views/rankingData";
 
 describe("domino helpers", () => {
@@ -64,6 +66,30 @@ describe("domino helpers", () => {
   });
 });
 
+describe("which example aircraft day to open", () => {
+  const day = (id: string, ...stops: string[]) => ({ id, legs: stops.slice(1).map((dest, i) => ({ origin: stops[i]!, dest })) }) as unknown as Parameters<typeof openingChain>[0][number] & { id: string };
+  const chains = [day("a", "IND", "PGD", "IND"), day("b", "ATL", "PBI", "ATL"), day("c", "MCO", "ATL")];
+  const city = cityFinder([["IND", "", "Indianapolis"], ["DJT", "PBI", "West Palm Beach"]].map(([iata, aliases, municipality]) => ({ airport_id: 1, iata: iata!, aliases: aliases!, name: "", municipality: municipality!, region: "", lat: 0, lon: 0 })));
+  const at = (code: string, name: string) => ({ codes: [code], label: `${name} (${code})` });
+
+  it("prefers a day that visits the starting airport, then the destination, then the first", () => {
+    const open = (origin: string[], dest: string[]) => openingChain(chains, origin, dest).id;
+    expect([open(["MCO"], ["IND"]), open(["ORD"], ["MCO"]), open(["ORD"], ["AUS"]), open([], [])]).toEqual(["c", "c", "a", "a"]);
+    expect(open(["DJT", "PBI"], [])).toBe("b"); // under the code it had then
+  });
+  it("says when the example comes from another airport", () => {
+    expect(chainNote(chains, chains[0]!, [], city)).toBe("");
+    expect(chainNote(chains, chains[1]!, [at("ATL", "Atlanta"), at("ORD", "Chicago")], city)).toBe("This aircraft stopped at Atlanta (ATL) that day.");
+    expect(chainNote(chains, chains[0]!, [at("ORD", "Chicago"), at("AUS", "Austin")], city)).toBe(
+      "None of our 3 example days visits Chicago (ORD) or Austin (AUS). This example shows an aircraft that started in Indianapolis (IND).");
+    expect(chainNote(chains, chains[0]!, [at("ATL", "Atlanta")], city)).toMatch(/^This example day does not visit Atlanta/);
+  });
+  it("names cities by old codes too, and writes 12-hour times", () => {
+    expect([city("PBI"), city("DJT"), city("XYZ")]).toEqual(["West Palm Beach", "West Palm Beach", "XYZ"]);
+    expect(["00:05", "09:17", "12:00", "21:23"].map(clockLabel)).toEqual(["12:05 AM", "9:17 AM", "12:00 PM", "9:23 PM"]);
+  });
+});
+
 describe("ranking helpers", () => {
   it("fits the axis to the rates shown", () => {
     expect(rateBounds([0.155, 0.24])).toEqual([15, 25]);
@@ -84,58 +110,41 @@ describe("ranking helpers", () => {
 
 const COUNTS = { n: 3870, completed_n: 3681, delayed_15_n: 601, severe_3hr_cancel_n: 241, cancelled_n: 183, diverted_n: 6, diverted_3hr_n: 0, diverted_unreached_n: 0 };
 const CAUSES = { cause_minutes: 1000, carrier_share: 0.153, late_aircraft_share: 0.186, nas_share: 0.641, weather_share: 0.02, security_share: 0 };
-const input = (change: Partial<SummaryInput> = {}): SummaryInput => ({
-  where: "from Indianapolis to Newark", counts: COUNTS, causes: CAUSES, observed: [], score: null,
-  window: { first_month: "2025-01", last_month: "2026-10", months: 22 }, ...change,
-});
-const text = (change?: Partial<SummaryInput>) => {
-  const { story, basis } = summarize(input(change));
-  return `${story.join(" ")} ${basis.join(" ")}`;
-};
-const factor = (feature: string, value: string, logOdds: number) => ({ feature, value, logOdds, listed: true });
+const text = (change: Partial<SummaryInput> = {}) => summarize({ where: "from Indianapolis to Newark", counts: COUNTS, causes: CAUSES, usual: 0.226, ...change });
 
-describe("the plain-English summary", () => {
-  it("turns rates into easy odds", () => {
-    expect([0.163, 0.285, 0.5, 0.0158, 0.0473, 0.0004, 0, 0.98].map(oneIn)).toEqual([
-      "about 1 in 6", "about 3 in 10", "about 1 in 2", "about 1 in 60", "about 1 in 20", "fewer than 1 in 1,000", "none", "nearly all",
+describe("plain odds", () => {
+  it("turns rates into easy odds, with a rounded percentage beside them", () => {
+    expect([0, 0.0004, 0.001, 0.0158, 0.0473, 0.163, 0.25, 0.285, 0.425, 0.448, 0.5, 0.9, 0.98].map(oneIn)).toEqual([
+      "none", "fewer than 1 in 1,000", "about 1 in 1,000", "about 1 in 60", "about 1 in 20", "about 1 in 6", "about 1 in 4",
+      "about 3 in 10", "about 4 in 10", "about 4 in 10", "about 5 in 10", "about 9 in 10", "nearly all",
     ]);
-    // The words are never far from the number printed beside them.
-    for (let rate = 0.0011; rate < 0.95; rate += 0.0007) {
-      const [, part, whole] = /(\d+) in ([\d,]+)/.exec(oneIn(rate))!;
+    expect([0.0042, 0.018, 0.0949, 0.42, 0.448].map(roughly)).toEqual(["roughly 0.4%", "roughly 1.8%", "roughly 9.5%", "roughly 42%", "roughly 45%"]);
+  });
+  it("never says 0 in 10 or 10 in 10, and stays close to the real rate, from 0.1% to 99%", () => {
+    for (let rate = 0.001; rate <= 0.99; rate += 0.0007) {
+      const words = oneIn(rate);
+      expect(words).not.toMatch(/\b0 in|10 in 10/);
+      const [, part, whole] = /(\d+) in ([\d,]+)/.exec(words) ?? [null, "1", "1"];
       const said = Number(part) / Number(whole!.replace(",", ""));
-      expect(Math.abs(said - rate) / rate, `${rate}`).toBeLessThan(0.25);
+      expect(Math.abs(said - rate) / rate, `${rate}`).toBeLessThan(0.18);
     }
   });
+});
 
-  it("describes a route", () => {
-    expect(text()).toBe(
-      "About 1 in 6 flights from Indianapolis to Newark (16.3%) land 15+ minutes late. About 1 in 60 completed flights (1.6%) land 3+ hours late, and about 1 in 20 (4.7%) are canceled. " +
-      "Based on 3,870 past nonstop flights only, Jan 2025–Oct 2026, not today's weather or connections. The top reported cause of delay is the air traffic system (NAS), with 64.1% of delay minutes. Ordinary weather is counted in air traffic.",
-    );
-    expect(text({ causes: { ...CAUSES, nas_share: 0.1, carrier_share: 0.7 } })).not.toContain("Ordinary weather");
+describe("the takeaway above the boxes", () => {
+  it("is two short sentences, and leaves every exact figure to the boxes", () => {
+    expect(text()).toBe("About 1 in 6 flights land late, less often than the typical U.S. flight. Biggest reported cause: the air traffic system.");
+    expect(text({ causes: { ...CAUSES, nas_share: 0.1, carrier_share: 0.7 } })).toContain("Biggest reported cause: the airline itself.");
+    expect(text()).not.toMatch(/%|3,870|601/);
   });
-
-  it("leads with the chosen day, and flags small samples", () => {
-    expect(text({ observed: [{ label: "Wednesdays", completed: 546, late: 73 }] })).toContain("About 1 in 7 flights from Indianapolis to Newark land 15+ minutes late on Wednesdays (13.4%), against about 1 in 6 (16.3%) overall.");
-    expect(text({ observed: [{ label: "July", completed: 317, late: 67 }] })).toContain("late in July (21.1%)");
-    const few = text({ observed: [{ label: "Wednesdays", completed: 5, late: 5 }] });
-    expect(few).toContain("Only 5 completed flights match “Wednesdays”, too few to trust.");
-    expect(few).not.toContain("100");
-    expect(text({ observed: [{ label: "July", completed: 0, late: 0 }] })).toContain("No flights on record match “July”.");
+  it("compares with the typical flight, and calls a small difference the same", () => {
+    const at = (late: number) => text({ counts: { ...COUNTS, completed_n: 1000, delayed_15_n: late } });
+    expect([at(300), at(235), at(100), at(0)].map((words) => words.split(".")[0])).toEqual([
+      "About 3 in 10 flights land late, more often than the typical U", "About 1 in 4 flights land late, about the same as the typical U",
+      "About 1 in 10 flights land late, less often than the typical U", "No flights landed late, less often than the typical U",
+    ]);
   });
-
-  it("uses counts, not odds, under 30 flights", () => {
-    const small = text({ counts: { ...COUNTS, n: 7, completed_n: 7, delayed_15_n: 2, severe_3hr_cancel_n: 0, cancelled_n: 0 } });
-    expect(small).toContain("Only 7 flights are on record from Indianapolis to Newark, too few to say what usually happens. Of 7 completed flights, 2 landed 15+ minutes late and none landed 3+ hours late. None were canceled.");
-    expect(small).not.toMatch(/about|%/);
-  });
-
-  it("links the estimate to its strongest parts, in the direction it moved, and claims no cause", () => {
-    const factors = [factor("carrier", "UA", -0.21), factor("month", "7", 0.42), factor("departure_hour", "18", 0.53), factor("day_of_week", "5", 0.08)];
-    expect(drivers({ factors, probability: 0.45, average: 0.21 })).toEqual({ words: ["a 6 PM departure", "July"], higher: true });
-    expect(drivers({ factors, probability: 0.15, average: 0.21 })).toEqual({ words: ["flying United"], higher: false });
-    const told = text({ observed: [{ label: "July", completed: 521, late: 190 }], score: { factors, probability: 0.448, average: 0.21, hour: 18, carrier: "UA", missing: null } });
-    expect(told).toContain("The baseline estimate for the whole trip is 44.8%, with a 6 PM departure and July linked to higher odds than on a typical flight.");
-    expect(told).not.toMatch(/because|due to|caused by/);
+  it("draws no conclusion under 30 completed flights", () => {
+    expect(text({ counts: { ...COUNTS, n: 31, completed_n: 29, delayed_15_n: 2 } })).toBe("Too few flights are on record from Indianapolis to Newark to say what usually happens.");
   });
 });

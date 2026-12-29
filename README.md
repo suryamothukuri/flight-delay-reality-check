@@ -6,6 +6,8 @@ This project answers that with all 14,281,621 U.S. domestic flights that airline
 Transportation for January 2025 to October 2026. It cleans the data, compares airlines only where they really compete,
 tests how much the airline adds to a delay forecast, and shows the result on a static website that costs nothing to host.
 
+**Live site:** <https://flight-delay-reality-check.pages.dev>
+
 ![The home page: delay rates and reported causes for all flights, above a map of the 50 busiest airports](docs/site.png)
 
 ## What the data says
@@ -41,7 +43,7 @@ flowchart LR
 | Data | [`scripts/download_data.py`](scripts/download_data.py), [`src/flight_check/`](src/flight_check) | Downloads, checks, cleans and loads the files into DuckDB |
 | Exports | [`scripts/build_exports.py`](scripts/build_exports.py) | Writes the site's JSON, and only if every total reconciles |
 | Models | [`scripts/train_models.py`](scripts/train_models.py) | Trains and tests the booking-time delay models |
-| Site | [`web/`](web) | React, TypeScript, ECharts and visx. A first visit downloads about 340 KB |
+| Site | [`web/`](web) | React, TypeScript, ECharts and visx. A first visit downloads about 315 KB |
 
 The site has no server or database. The search box uses a fixed set of rules, and the risk model runs in your browser.
 The AI helper is off by default. When on, it only suggests which places, day, time and airline a question means. It
@@ -82,8 +84,8 @@ numbers and exact dates are not published.
   flights as not on time.
 - **Airlines changed during the period.** Hawaiian is filed under Alaska from January 2026, so the two are combined.
   Spirit's last flights are on May 1, 2026.
-- **West Palm Beach changed its code** from `PBI` to `DJT` on August 1, 2026. Airports are matched by DOT's ID, so it
-  stays one airport.
+- **West Palm Beach changed its code** from `PBI` to `DJT` on August 18, 2026. DOT's files use the new code for
+  all of August. Airports are matched by DOT's ID, so it stays one airport.
 - **Alaska's tail numbers are ambiguous** from January 1 to April 21, 2026. Those 97,252 flights are left out of the
   aircraft timelines only.
 - **Small samples are flagged.** Any figure based on fewer than 30 flights is muted on the site.
@@ -121,7 +123,7 @@ pytest && ruff check .                                 # 359 tests, no network
 cd web && npm run typecheck && npm run lint && npm test && npm run build
 ```
 
-With the data in place, `npm run e2e` runs 188 browser tests in Chrome, including accessibility checks and checks of the
+With the data in place, `npm run e2e` runs 273 browser tests in Chrome, including accessibility checks and checks of the
 figures on screen against the JSON files. [docs/deploy.md](docs/deploy.md) covers publishing.
 
 ## Credits and license
@@ -129,5 +131,5 @@ figures on screen against the JSON files. [docs/deploy.md](docs/deploy.md) cover
 - **Code:** [MIT](LICENSE).
 - **Data:** [Bureau of Transportation Statistics](https://www.transtats.bts.gov/) (Marketing Carrier On-Time Performance) and
   [OurAirports](https://ourairports.com/data/), both public domain. This project is not affiliated with or endorsed by DOT.
-- **Photos and fonts:** the two photos are CC0 and the fonts use the SIL Open Font License. See
-  [web/src/assets/CREDITS.md](web/src/assets/CREDITS.md).
+- **Photos, icon and fonts:** the two photos are CC0, the airplane icon is `flight` from Google's Material Symbols
+  (Apache License 2.0), and the fonts use the SIL Open Font License. See [web/src/assets/CREDITS.md](web/src/assets/CREDITS.md).

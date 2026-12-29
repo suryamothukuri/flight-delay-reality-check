@@ -6,6 +6,7 @@ import type {
   NationalFile,
   PaddingFile,
   RouteFile,
+  RouteIndex,
   SiteFile,
 } from "./types";
 
@@ -21,6 +22,7 @@ interface Files {
   "domino_chains.json": DominoFile;
   "padding_trends.json": PaddingFile;
   "model_eval.json": ModelFile;
+  "route_index.json": RouteIndex;
   [route: `routes/${string}.json`]: RouteFile;
 }
 export type FileName = keyof Files & string;

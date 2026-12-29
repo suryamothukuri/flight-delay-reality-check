@@ -45,6 +45,8 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .legend li { display: flex; align-items: center; gap: 8px; }
 /* The palest delay colors fade into the sky blue, so every swatch is outlined. */
 .legend i { width: 20px; height: 12px; border-radius: 4px; outline: 1px solid var(--ink); outline-offset: -1px; }
+/* Matches fade() in src/lib/colors.ts: a washed-out fill over a line in the real color. */
+.legend .thin-swatch { height: 16px; background: linear-gradient(#e9d1d1 0 11px, #c33724 11px); }
 .low-swatch { background: repeating-linear-gradient(135deg, #7f9bb2 0 1.5px, #ffffff 1.5px 5px); }
 
 .data-table summary { cursor: pointer; width: fit-content; font-size: 15px; text-decoration: underline; text-decoration-color: var(--control); text-underline-offset: 3px; }

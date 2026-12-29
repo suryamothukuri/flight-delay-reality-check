@@ -9,7 +9,8 @@
 .gap-row.head { border-top: 0; align-items: end; }
 .gap-row.scale { padding-block: 0 8px; }
 .gap-row > span:first-child { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; }
-.gap-row.here { background: var(--raised); }
+/* Yellow only ever means "on your route" in this view. Coral is "more often late". */
+.gap-row.here { background: var(--raised); box-shadow: inset 4px 0 #ffc629; }
 button.gap-row:hover { background: #342c72; }
 .gap-row.low { color: var(--muted); }
 .gap-row.low .gap-track i { opacity: 0.45; }
@@ -31,7 +32,7 @@ button.gap-row:hover { background: #342c72; }
 .rate-row > span:nth-child(n + 3) { text-align: end; }
 button.rate-row:hover { background: var(--raised); }
 .rate-name { display: grid; gap: 3px; justify-items: start; }
-.rate-name b { font: 800 19px/1.15 var(--display); font-stretch: 130%; }
+.rate-name b { font: 800 19px/1.15 var(--display); }
 .rate-name .badge { margin-top: 4px; }
 .rate-axis { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 10px; padding-inline: 12px; }
 .rate-axis b { color: var(--ink); }

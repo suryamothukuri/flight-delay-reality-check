@@ -42,14 +42,16 @@ svg .peak-label { fill: var(--ink); font-weight: 700; font-size: 15px; paint-ord
 .leg-bar .own + .inherited { border-top: 2px solid #ffffff; }
 .leg-bar .inherited { background: var(--cause-late-aircraft); }
 .leg-delay { line-height: 1.15; padding-bottom: 6px; }
-.leg-delay b { display: block; font: 800 26px/1.05 var(--display); font-stretch: 125%; }
+.leg-delay b { display: block; font: 800 26px/1.05 var(--display); }
 .leg-delay small { white-space: nowrap; }
 .leg-route { display: grid; line-height: 1.35; }
 
 .leg-card { border-radius: 18px; background: var(--ground); padding: 18px 20px; display: grid; gap: 12px; }
 .leg-card h3 { font-size: 16px; }
 .leg-card dl { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px 24px; }
-.leg-card .keep { white-space: nowrap; }
+.leg-card .keep, .leg-route .keep { white-space: nowrap; }
+.leg-cities { color: var(--ink); line-height: 1.25; margin-block: 2px; overflow-wrap: anywhere; }
+.chain-note { padding: 10px 16px; border-radius: 14px; background: var(--raised); width: fit-content; }
 .leg-card dt { color: var(--muted); font-size: 14px; }
 .leg-card dd > span, .leg-card dd > small { display: block; }
 .leg-card .blamed { grid-column: 1 / -1; border-top: 1px solid var(--line); padding-top: 12px; }
@@ -70,10 +72,14 @@ svg .peak-label { fill: var(--ink); font-weight: 700; font-size: 15px; paint-ord
   .chain { padding: 20px 12px; }
   .legs button { padding: 6px 3px 8px; }
   .leg-bar { height: 130px; margin-top: 44px; }
-  .leg-delay b { font-size: 17px; font-stretch: 105%; }
+  .leg-delay b { font-size: 17px; }
   .leg-delay small { font-size: 12px; white-space: normal; display: block; line-height: 1.1; }
   .leg-route .mono { font-size: 13px; }
   .leg-route small { font-size: 12px; }
+  /* Six columns are narrower than "12:32 PM", so AM and PM may drop to their own line. */
+  .leg-route .keep { white-space: normal; }
+  /* Six legs leave no room for city names here. The card below the bars has them. */
+  .leg-cities { display: none; }
   .leg-card { padding: 16px 14px; }
   .leg-card dl { grid-template-columns: 1fr 1fr; }
 }

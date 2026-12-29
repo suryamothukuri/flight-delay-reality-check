@@ -27,7 +27,7 @@ test("PBI explains why departures are missing and offers flights into DJT", asyn
   await page.getByRole("combobox", box).fill("PBI to Chicago");
   await page.keyboard.press("Enter");
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Departures from West Palm Beach are not covered");
-  await expect(page.locator(".notice")).toContainText("PBI became DJT on August 1, 2026. It ranks 53rd");
+  await expect(page.locator(".notice")).toContainText("PBI became DJT on August 18, 2026. It ranks 53rd");
   await page.locator(".notice").getByRole("button", { name: /^ATL Atlanta/ }).click();
   await expect(page).toHaveURL(/origin=ATL&dest=DJT/);
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Atlanta to West Palm Beach");
@@ -158,7 +158,7 @@ test("route labels of a six-leg day do not run into each other", async ({ page }
     for (const chain of await page.locator(".chain-picker button").all()) {
       await chain.click();
       const spill = await page.locator(".legs li").evaluateAll((legs) =>
-        legs.flatMap((leg) => [...leg.querySelectorAll(".mono")].map((label) => label.getBoundingClientRect().width - leg.getBoundingClientRect().width)));
+        legs.flatMap((leg) => [...leg.querySelectorAll(".mono, .keep")].map((label) => label.getBoundingClientRect().right - leg.getBoundingClientRect().right)));
       expect(Math.max(...spill), `label wider than its leg at ${width}px`).toBeLessThanOrEqual(0);
     }
   }

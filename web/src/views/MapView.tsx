@@ -2,14 +2,16 @@ import "./map.css";
 import { useMemo, useState } from "react";
 import type { ViewProps } from "../app/types";
 import { records } from "../exports/table";
-import { LATE_COLORS, LATE_LABELS, lateColor, lateTier } from "../lib/colors";
+import { isPale, LATE_COLORS, LATE_LABELS, lateColor } from "../lib/colors";
 import { count, percent } from "../lib/format";
 import { lateRate, sumCounts } from "../lib/rates";
 import { DataTable } from "../ui/DataTable";
 import { Figure } from "../ui/Figure";
 import { Segmented } from "../ui/Segmented";
 import { useWidth } from "../ui/useWidth";
-import { INSET_FRAMES, LAND, placeLabels, project, routePath, STATE_LINES, VIEW_BOX, type XY } from "./map/geometry";
+import { cityOf } from "../query/places";
+import { INSETS, LAND, placeLabels, project, routePath, STATE_LINES, VIEW_BOX, type Box, type Inset, type XY } from "./map/geometry";
+import { drawsLine } from "./map/lines";
 import { groupBy } from "../lib/groupBy";
 
 interface Mark {
@@ -20,6 +22,7 @@ interface Mark {
   n: number;
   rate: number | null;
   low: boolean;
+  /** Null for routes to or from a moved box, which show only their dot. */
   path: string | null;
   /** Line width in screen pixels, so routes stay visible on a phone. */
   width: number;
@@ -30,6 +33,14 @@ interface Mark {
 const LIST_ROWS = 10;
 
 type Sort = "busiest" | "latest";
+
+/** Where a box's name is written, and the room it takes, at one text size. */
+function insetLabel({ name, label }: Inset, size: number): { x: number; y: number; box: Box } {
+  const y = label.y + { below: size * 1.2, above: -size * 0.45, right: size * 0.35 }[label.at];
+  const long = (name.length * 0.6 + 0.6) * size;
+  const left = label.anchor === "end" ? label.x - long : label.x;
+  return { x: label.x, y, box: [left, y - size, left + long, y + size * 0.3] };
+}
 
 /** Hubs across the country, or every route out of the selected hub. */
 export default function MapView({ airports, hub, route, dest, go }: ViewProps) {
@@ -46,7 +57,7 @@ export default function MapView({ airports, hub, route, dest, go }: ViewProps) {
       from.top_dest_ids.flatMap((id) => {
         const key = [from.airport_id, id].sort().join("-");
         const to = labels.get(id);
-        if (seen.has(key) || !to) return [];
+        if (seen.has(key) || !to || !drawsLine(from, to)) return [];
         seen.add(key);
         return routePath(from, to) ?? [];
       }),
@@ -74,11 +85,16 @@ export default function MapView({ airports, hub, route, dest, go }: ViewProps) {
       const totals = sumCounts(byDest.get(row.dest_id) ?? []);
       const share = Math.sqrt(row.n / most);
       return [{
-        id: row.iata, city: row.municipality, at, r: 1.8 + 3.4 * share, n: row.n, rate: lateRate(totals), low: totals.n < 30,
-        path: routePath(hub, place), width: 1 + 3 * share, main: i < 15,
+        id: row.iata, city: cityOf(row), at, r: 1.8 + 3.4 * share, n: row.n, rate: lateRate(totals), low: totals.n < 30,
+        path: drawsLine(hub, place, hub.iata) ? routePath(hub, place) : null, width: 1 + 3 * share, main: i < 15,
       }];
     });
   }, [airports, labels, hub, route]);
+
+  const insets = useMemo(() => {
+    const regions = hub && route ? records(route.destinations).map((row) => labels.get(row.dest_id)?.region ?? "") : [];
+    return INSETS.filter(({ only }) => !only || regions.some((region) => only.regions.test(region)));
+  }, [labels, hub, route]);
 
   const placed = useMemo(() => {
     const sized = marks.map((mark) => ({ ...mark, r: mark.r * Math.sqrt(zoom) }));
@@ -87,18 +103,23 @@ export default function MapView({ airports, hub, route, dest, go }: ViewProps) {
     const at = hub && project(hub);
     const half = 17 * zoom;
     const lift = 6 * Math.sqrt(zoom) + 22 * zoom;
-    return placeLabels(sized, 12 * zoom, Math.round((hub ? 26 : 50) / zoom), at ? [[at[0] - half, at[1] - lift, at[0] + half, at[1] + 6]] : []);
-  }, [marks, hub, dest, zoom]);
+    return placeLabels(sized, 12 * zoom, Math.round((hub ? 26 : 50) / zoom), [
+      ...insets.map((inset) => insetLabel(inset, 12 * zoom).box),
+      ...(at ? [[at[0] - half, at[1] - lift, at[0] + half, at[1] + 6] as Box] : []),
+    ]);
+  }, [marks, insets, hub, dest, zoom]);
   const radius = (mark: Mark) => mark.r * Math.sqrt(zoom);
   const type = { fontSize: 12 * zoom, strokeWidth: 3 * zoom };
   const focus = marks.find((mark) => mark.id === (hover ?? dest?.iata));
   const shown = [...marks]
-    .filter((mark) => sort === "busiest" || !mark.low)
-    .sort((a, b) => (sort === "busiest" ? b.n - a.n : (b.rate ?? 0) - (a.rate ?? 0)));
+    .filter((mark) => sort === "busiest" || !mark.low || mark.id === dest?.iata)
+    // The route searched for comes first, wherever it ranks.
+    .sort((a, b) => Number(b.id === dest?.iata) - Number(a.id === dest?.iata) || (sort === "busiest" ? b.n - a.n : (b.rate ?? 0) - (a.rate ?? 0)));
   const choose = (id: string) => go(hub ? { dest: id } : { origin: id, dest: null });
   const hubAt = hub && project(hub);
+  const lines = marks.filter((mark) => mark.path).length;
   const summary = hub
-    ? `Map of ${marks.length} nonstop routes from ${hub.iata}. Line width shows flights, color shows the share arriving 15+ minutes late.`
+    ? `Map of ${marks.length} nonstop routes from ${hub.iata}. ${lines ? "Line width" : "Dot size"} shows flights, color shows the share arriving 15+ minutes late.`
     : "Map of the 50 busiest U.S. airports. Dot size shows departures, color shows the share of departures arriving 15+ minutes late.";
 
   // The list bars start at 0% and end at the highest rate that has enough flights behind it.
@@ -127,8 +148,8 @@ export default function MapView({ airports, hub, route, dest, go }: ViewProps) {
   const arc = (mark: Mark) => {
     const picked = focus === mark;
     const color = mark.low ? "var(--control)" : lateColor(mark.rate);
-    // The two palest colors fade into white land and blue sky, so a thin navy edge holds them.
-    const pale = !mark.low && mark.rate !== null && lateTier(mark.rate) < 2;
+    // The paler colors fade into white land and blue sky, so a thin navy edge holds them.
+    const pale = !mark.low && mark.rate !== null && isPale(mark.rate);
     const width = picked ? mark.width + 1.5 : mark.width;
     const kind = ["arc", picked && "picked", focus && !picked && "dim", !mark.main && !picked && "minor"].filter(Boolean).join(" ");
     return mark.path && (
@@ -146,14 +167,15 @@ export default function MapView({ airports, hub, route, dest, go }: ViewProps) {
       <h2>{hub ? `Where delays hit from ${hub.municipality}` : "Where delays hit across the country"}</h2>
       <div className="map" ref={ref}>
         <svg
-          viewBox={`${VIEW_BOX.x} ${VIEW_BOX.y} ${VIEW_BOX.width} ${VIEW_BOX.height}`}
+          viewBox={`${VIEW_BOX.x} ${VIEW_BOX.y} ${VIEW_BOX.width} ${VIEW_BOX.height + 18 * zoom - 9}`}
           role="img"
           aria-label={summary}
           onPointerLeave={() => setHover(null)}
         >
           <path d={LAND} className="land" />
           <path d={STATE_LINES} className="states" />
-          <path d={INSET_FRAMES} className="inset" />
+          {insets.map(({ name, only }) => only && <path key={name} d={only.land} className="land" />)}
+          <path d={insets.map((inset) => inset.frame).join("")} className="inset" />
           {!hub && <path d={network} className="network" />}
           {[...marks].reverse().filter((mark) => mark !== focus).map(arc)}
           {focus && arc(focus)}
@@ -169,14 +191,19 @@ export default function MapView({ airports, hub, route, dest, go }: ViewProps) {
               {label.id}
             </text>
           ))}
+          {insets.map((inset) => {
+            const { x, y } = insetLabel(inset, 12 * zoom);
+            return <text key={inset.name} x={x} y={y} textAnchor={inset.label.anchor} style={type} className="inset-label">{inset.name}</text>;
+          })}
           {hubAt && hub && pill(hub.iata, hubAt[0], hubAt[1] - 6 * Math.sqrt(zoom) - 12 * zoom)}
           {focusPill()}
         </svg>
+        <p className="map-caption">Alaska, Hawaii and the islands are moved and not to scale.</p>
         <ul className="legend" aria-label="Share of flights 15+ minutes late">
           {LATE_COLORS.map((color, i) => <li key={color}><i style={{ background: color }} aria-hidden="true" />{LATE_LABELS[i]}</li>)}
           {marks.some((mark) => mark.low) && <li><i className="few" aria-hidden="true" />under 30 flights</li>}
         </ul>
-        {hub && marks.length > 15 && <p className="note">Fainter lines are routes outside the 15 busiest.</p>}
+        {hub && marks.some((mark) => mark.path && !mark.main) && <p className="note">Fainter lines are routes outside the 15 busiest.</p>}
       </div>
       <aside className="map-list card">
         {headline && (
@@ -193,9 +220,9 @@ export default function MapView({ airports, hub, route, dest, go }: ViewProps) {
           onChange={setSort}
         />
         {/* A new list starts at its first row. Without the key, the browser follows an airport from the old list down the new one. */}
-        <ol key={`${hub && route ? hub.iata : "all"} ${sort}`}>
+        <ol key={`${hub && route ? hub.iata : "all"} ${dest?.iata} ${sort}`}>
           {shown.map((mark) => (
-            <li key={mark.id}>
+            <li key={mark.id} className={mark.id === dest?.iata ? "yours" : undefined}>
               <button
                 type="button"
                 aria-pressed={hub ? mark.id === dest?.iata : false}
@@ -204,7 +231,7 @@ export default function MapView({ airports, hub, route, dest, go }: ViewProps) {
                 onPointerLeave={() => setHover(null)}
               >
                 <b className="mono">{mark.id}</b>
-                <span>{mark.city}</span>
+                <span>{mark.city}{mark.id === dest?.iata && <small>Your route</small>}</span>
                 <span className="mini" aria-hidden="true">
                   {!mark.low && <i style={{ width: `${((mark.rate ?? 0) / top) * 100}%`, background: lateColor(mark.rate) }} />}
                 </span>
@@ -214,7 +241,7 @@ export default function MapView({ airports, hub, route, dest, go }: ViewProps) {
           ))}
         </ol>
         <p className="note">
-          {shown.length > LIST_ROWS && `Scroll for all ${shown.length}. `}Bars start at 0%.
+          {shown.length > LIST_ROWS && `Scroll for all ${shown.length}. `}{dest && "Your route is listed first. "}Bars start at 0%.
           {hub && (sort === "latest" ? " Routes under 30 flights are left out." : marks.some((mark) => mark.low) && " Routes under 30 flights have no bar.")}
         </p>
       </aside>

@@ -17,7 +17,8 @@ export const normalize = (text: string) =>
 /** Names people use that the airport list does not have. The first airport is the default. */
 const NICKNAMES: Record<string, string[]> = {
   "new york": ["LGA", "JFK", "EWR"], "new york city": ["LGA", "JFK", "EWR"], nyc: ["LGA", "JFK", "EWR"],
-  washington: ["DCA", "IAD", "BWI"], "washington dc": ["DCA", "IAD", "BWI"], dc: ["DCA", "IAD", "BWI"],
+  washington: ["DCA", "IAD", "BWI"], "washington dc": ["DCA", "IAD", "BWI"],
+  "district of columbia": ["DCA", "IAD", "BWI"], dc: ["DCA", "IAD", "BWI"],
   dallas: ["DFW", "DAL"], "fort worth": ["DFW"], vegas: ["LAS"], philly: ["PHL"], "san fran": ["SFO"],
   sf: ["SFO"], "los angeles": ["LAX"], la: ["LAX"], ohare: ["ORD"], midway: ["MDW"], laguardia: ["LGA"],
   "la guardia": ["LGA"], kennedy: ["JFK"], dulles: ["IAD"], reagan: ["DCA"], "saint louis": ["STL"],
@@ -26,10 +27,17 @@ const NICKNAMES: Record<string, string[]> = {
   "salt lake": ["SLC"], cincinnati: ["CVG"], raleigh: ["RDU"], durham: ["RDU"], hobby: ["HOU"], logan: ["BOS"],
 };
 
-/** Codes that are also everyday words, days or months. They count as airports only next to from/to. */
-const WORDY = new Set(
-  "sat sun day jan art bet big bis bur cha cho cod dab ear eat elm far fat fay gum hob hot ink its lan law lit mob mot pie pit rap roc row sit tol tri yak sea san las den may mon out see for".split(" "),
-);
+/** Airports people know by the island, not by the town in the airport list. */
+const KNOWN_AS: Record<string, string> = { GUM: "Guam" };
+export const cityOf = ({ iata, municipality }: Pick<AirportLabel, "iata" | "municipality">) => KNOWN_AS[iata] ?? municipality;
+
+/** Codes that are also days or months. Even "SAT" more often means Saturday, so they need from/to beside them. */
+const DATE_WORDS = "sat sun mon jan may dec".split(" ");
+/** Codes that are also everyday words. They count as airports in capitals, or with from/to beside them. */
+const WORDY = new Set([
+  ...DATE_WORDS,
+  ..."abe act all are art bet big bis bro bur can cha cho cod dab day ear eat elm end far fat fay for gum hob hot ink its lan las law lit low man mob mot new now old one out pie pit rap red roc row san see sit tol top tri usa use way win yak".split(" "),
+]);
 
 export interface PlaceMatch {
   length: number;
@@ -40,15 +48,15 @@ export interface PlaceMatch {
 export interface PlaceIndex {
   byCode: Map<string, Airport>;
   airports: Airport[];
-  /** Longest place name starting at tokens[start], or null. `anchored` means it follows from/to. */
-  match(tokens: string[], start: number, anchored: boolean, typed: string[]): PlaceMatch | null;
+  /** Longest place name starting at tokens[start], or null. `anchored`: from/to stands beside it. `capitals`: typed as a code. */
+  match(tokens: string[], start: number, anchored: boolean, capitals: boolean): PlaceMatch | null;
   suggest(fragment: string, limit?: number): Airport[];
 }
 
 export function buildPlaceIndex(labels: AirportLabel[], hubOrder: string[]): PlaceIndex {
   const airports: Airport[] = labels.map((label) => {
     const position = hubOrder.indexOf(label.iata);
-    return { ...label, rank: position < 0 ? null : position + 1 };
+    return { ...label, municipality: cityOf(label), rank: position < 0 ? null : position + 1 };
   });
   const busiestFirst = (a: Airport, b: Airport) => (a.rank ?? 999) - (b.rank ?? 999) || a.iata.localeCompare(b.iata);
   airports.sort(busiestFirst);
@@ -60,6 +68,8 @@ export function buildPlaceIndex(labels: AirportLabel[], hubOrder: string[]): Pla
     const list = names.get(name) ?? [];
     if (!list.includes(iata)) names.set(name, [...list, iata]);
   };
+  // "Hagåtña" still finds Guam.
+  for (const { iata, municipality } of labels) if (KNOWN_AS[iata]) add(normalize(municipality), iata);
   for (const airport of airports) {
     for (const alias of airport.aliases.split(",").filter(Boolean)) aliases.set(alias.trim().toLowerCase(), airport.iata);
     add(normalize(airport.municipality), airport.iata);
@@ -77,7 +87,7 @@ export function buildPlaceIndex(labels: AirportLabel[], hubOrder: string[]): Pla
   return {
     byCode,
     airports,
-    match(tokens, start, anchored, typed) {
+    match(tokens, start, anchored, capitals) {
       for (let length = Math.min(longest, tokens.length - start); length > 0; length--) {
         const found = names.get(tokens.slice(start, start + length).join(" "));
         if (!found) continue;
@@ -89,9 +99,7 @@ export function buildPlaceIndex(labels: AirportLabel[], hubOrder: string[]): Pla
           : { length, iatas: found };
       }
       const token = tokens[start] ?? "";
-      const isUpper = typed[start] === token.toUpperCase();
-      const dayOrMonth = /^(sat|sun|jan|day|mon|may)$/.test(token);
-      if (!anchored && WORDY.has(token) && (dayOrMonth || !isUpper)) return null;
+      if (!anchored && WORDY.has(token) && (DATE_WORDS.includes(token) || !capitals)) return null;
       const renamed = aliases.get(token);
       if (renamed) return { length: 1, iatas: [renamed], viaAlias: token.toUpperCase() };
       const code = token.toUpperCase();

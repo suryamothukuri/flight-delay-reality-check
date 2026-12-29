@@ -21,3 +21,6 @@ dist/
 
 # OS
 .DS_Store
+
+# Reference images for the site design
+design_slides/

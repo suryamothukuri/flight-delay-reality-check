@@ -15,7 +15,9 @@
     "build": "vite build",
     "preview": "vite preview --port 4173 --strictPort",
     "size": "node scripts/first-load.mjs",
-    "e2e": "playwright test"
+    "e2e": "playwright test",
+    "check-deploy": "node scripts/check-deploy.mjs",
+    "wrangler": "npx --yes wrangler@4.177.0"
   },
   "dependencies": {
     "@fontsource-variable/anybody": "^6.0.1",

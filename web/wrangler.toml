@@ -1,0 +1,5 @@
+# Cloudflare Pages settings. See docs/deploy.md.
+name = "flight-delay-reality-check"
+pages_build_output_dir = "./dist"
+compatibility_date = "2026-12-17"
+send_metrics = false

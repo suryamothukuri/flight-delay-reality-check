@@ -1,7 +1,7 @@
 // Copies the 55 exported JSON files into public/data/ and writes site.json beside them.
 // site.json is generated here (it is not an export): file hashes, national totals and cause shares.
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -73,6 +73,8 @@ writeFileSync(join(staging, GENERATED), JSON.stringify(site));
 // Swap the whole folder, so files from an older export cannot linger.
 const copied = listJson(staging);
 if (copied.length !== 56) fail(`expected 56 files after generating ${GENERATED}, found ${copied.length}`);
+// Without 404.html, Cloudflare Pages would answer a missing data file with the home page, cached for a year.
+copyFileSync(join(web, "public/assets/404.html"), join(staging, "404.html"));
 rmSync(target, { recursive: true, force: true });
 renameSync(staging, target);
-console.log(`sync-data: 55 exports (${(bytes / 1e6).toFixed(1)} MB) + ${GENERATED} = 56 files in public/data/`);
+console.log(`sync-data: 55 exports (${(bytes / 1e6).toFixed(1)} MB) + ${GENERATED} = 56 data files in public/data/`);

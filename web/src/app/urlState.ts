@@ -2,6 +2,7 @@ import { useMemo, useSyncExternalStore } from "react";
 import type { DepWindow } from "../exports/types";
 import { CARRIERS } from "../lib/carriers";
 import { WINDOWS, windowForHour } from "../lib/time";
+import { STATES } from "../query/states";
 
 export const VIEWS = [
   { id: "map", label: "Map" },
@@ -17,6 +18,8 @@ export type ViewId = (typeof VIEWS)[number]["id"];
 export interface UrlState {
   origin: string | null;
   dest: string | null;
+  /** A state or territory, such as FL, while its airport is still to be chosen. Never together with `dest`. */
+  state: string | null;
   view: ViewId;
   month: number | null;
   weekday: number | null;
@@ -38,9 +41,12 @@ export function readUrl(search: string): UrlState {
   const hour = between(params.get("hour"), 0, 23);
   const window = WINDOWS.find((item) => item.id === params.get("window"))?.id ?? null;
   const carrier = params.get("carrier");
+  const dest = airportCode(params.get("dest"));
+  const state = params.get("state")?.toUpperCase();
   return {
     origin: airportCode(params.get("origin")),
-    dest: airportCode(params.get("dest")),
+    dest,
+    state: !dest && state && Object.hasOwn(STATES, state) ? state : null,
     view: VIEWS.find((view) => view.id === params.get("view"))?.id ?? "map",
     month: between(params.get("month"), 1, 12),
     weekday: between(params.get("day"), 1, 7),
@@ -57,6 +63,7 @@ export function writeUrl(state: UrlState): string {
   };
   put("origin", state.origin);
   put("dest", state.dest);
+  put("state", state.state);
   if (state.view !== "map") put("view", state.view);
   put("month", state.month);
   put("day", state.weekday);
@@ -77,10 +84,13 @@ function subscribe(listener: () => void) {
   };
 }
 
-export function navigate(change: Partial<UrlState>) {
-  const next = writeUrl({ ...readUrl(window.location.search), ...change });
+/** `replace` leaves no step for the Back button, for moves nobody asked for. */
+export function navigate(change: Partial<UrlState>, replace = false) {
+  // Any choice of destination, "all of them" included, answers the question of where in a state.
+  const settled = "dest" in change && !("state" in change) ? { state: null } : {};
+  const next = writeUrl({ ...readUrl(window.location.search), ...change, ...settled });
   if (next === window.location.search) return;
-  window.history.pushState(null, "", `${window.location.pathname}${next}`);
+  window.history[replace ? "replaceState" : "pushState"](null, "", `${window.location.pathname}${next}`);
   window.dispatchEvent(new Event(CHANGED));
 }
 

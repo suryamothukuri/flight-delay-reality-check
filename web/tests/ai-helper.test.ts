@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { MODEL, onRequest, overLimit, readOutput, trackedVisitors, type Env } from "../functions/api/parse";
+import { MODEL, onRequest, overLimit, readOutput, systemPrompt, trackedVisitors, type Env } from "../functions/api/parse";
 import type { AirportLabel } from "../src/exports/types";
-import { cleanAnswer, refusal, type AiAnswer } from "../src/query/aiAnswer";
+import { ANSWER_SCHEMA, cleanAnswer, refusal, type AiAnswer } from "../src/query/aiAnswer";
 import { merge } from "../src/query/aiParser";
+import { ground, mentions } from "../src/query/grounding";
 import { createLocalParser } from "../src/query/localParser";
 import { buildPlaceIndex } from "../src/query/places";
 
@@ -59,6 +60,57 @@ describe("answers", () => {
   });
 });
 
+/** What a small model adds whatever its instructions say. */
+const INVENTED = { weekday: 1, month: 12, window: "early_morning", hour: 6, carrier: "DL" } as const;
+const NOTHING = { weekday: null, month: null, window: null, hour: null, carrier: null };
+
+describe("details the question never mentioned", () => {
+  const kept = (text: string) => {
+    const answer = ground(text, { ...EMPTY, origin: "Denver", ...INVENTED })!;
+    return Object.entries(answer).filter(([name, value]) => name !== "origin" && value !== null).map(([name]) => name).sort().join(" ");
+  };
+
+  it("drops an invented Monday, December, 5–9 AM and Delta, and keeps the places", () => {
+    expect(ground("from the mile high city to the big apple", { origin: "Denver", dest: "New York", ...INVENTED })).toEqual({ origin: "Denver", dest: "New York", ...NOTHING });
+    expect(ground("the mile high city", { ...EMPTY, ...INVENTED })).toBeNull();
+  });
+  it("drops each one alone when only the others are mentioned", () => {
+    expect(kept("mile high city in December at 6 am on Delta")).toBe("carrier hour month window");
+    expect(kept("mile high city, Monday 6am, Delta")).toBe("carrier hour weekday window");
+    expect(kept("mile high city, Monday in December on Delta")).toBe("carrier month weekday");
+    expect(kept("mile high city, Monday morning in December")).toBe("month weekday window"); // no exact hour without a clock time
+  });
+
+  it.each(["tomorrow", "today", "next Friday", "this sat"])("lets %s bring a date but no time", (words) => {
+    expect(kept(`beantown to the windy city ${words}`)).toBe("month weekday");
+  });
+
+  it.each([
+    "in July", "Dec 20", "DEC 20", "on 12/20", "7/4/2026", "2026-12-20", "at Christmas", "for Thanksgiving", "around new year's", "4th of July",
+    "in may", "May 5", "next may", "Sept", "next month",
+  ])("finds a month in %s", (words) => expect(mentions(`beantown to the windy city ${words}`).month).toBe(true));
+  it.each(["may I fly to beantown", "May I fly to beantown", "you may want beantown", "open 24/7 to beantown", "from del mar to beantown", "JAN to beantown", "from dec to beantown", "on Friday to beantown", "early to beantown"])(
+    "finds no month in %s", (text) => expect(mentions(text).month).toBe(false));
+
+  it.each(["Fridays", "on fri", "Tues", "sat", "Sunday's flight"])("finds a weekday in %s", (words) => expect(mentions(`beantown to the windy city ${words}`).weekday).toBe(true));
+  it.each(["SAT to beantown", "from sat to beantown", "beantown to SAT", "valley of the sun to beantown", "Sun City to beantown", "monterey to beantown", "a December weekend"])(
+    "finds no weekday in %s", (text) => expect(mentions(text).weekday).toBe(false));
+
+  it.each(["6 pm", "14:00", "5:30am", "6 p.m.", "6 o'clock", "noon", "midnight", "morning", "afternoon", "evenings", "at night", "red eye", "red-eye", "early", "late night", "midday", "dawn", "dusk", "tonight"])(
+    "finds a time in %s", (words) => expect(mentions(`beantown to the windy city ${words}`).time).toBe(true));
+  it.each(["tomorrow", "next Friday", "early December", "early in July", "at 7", "12/20", "DL 1400", "the best time"])(
+    "finds no time in %s", (words) => expect(mentions(`beantown to the windy city ${words}`).time).toBe(false));
+
+  it.each([
+    ["DL", "on delta"], ["DL", "DL1234"], ["DL", "dl 12"], ["AA", "American"], ["AA", "AA"], ["AS+HA", "on AS"], ["AS+HA", "Alaska Airlines"], ["AS+HA", "Hawaiian"],
+    ["UA", "united"], ["WN", "Southwest"], ["B6", "jet blue"], ["B6", "b6"], ["F9", "Frontier"], ["G4", "allegiant"], ["NK", "Spirit"],
+  ])("finds %s in %s", (id, words) => expect(mentions(`beantown to the windy city ${words}`).carrier(id)).toBe(true));
+  it.each([
+    ["AS+HA", "as soon as I can to beantown"], ["AS+HA", "AS SOON AS I CAN TO BEANTOWN"], ["AS+HA", "beantown to Alaska"], ["AS+HA", "ha, beantown"], ["F9", "the last frontier to beantown"],
+    ["UA", "anywhere in the United States"], ["AA", "American Samoa to beantown"], ["DL", "on United to beantown"],
+  ])("finds no %s in %s", (id, text) => expect(mentions(text).carrier(id)).toBe(false));
+});
+
 describe("POST /api/parse", () => {
   afterEach(() => vi.useRealTimers());
 
@@ -68,6 +120,39 @@ describe("POST /api/parse", () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ answer: GOOD });
     expect(env.AI.run).toHaveBeenCalledExactlyOnceWith(MODEL, expect.objectContaining({ max_tokens: 100, temperature: 0 }));
+  });
+
+  it("tells the model today's date in New York, and never to add what was not said", async () => {
+    expect(systemPrompt(new Date("2026-12-29T17:00:00Z"))).toContain("Today is Tuesday, 2026-12-29.");
+    expect(systemPrompt(new Date("2026-12-30T03:00:00Z"))).toContain("Today is Tuesday, 2026-12-29."); // already Wednesday in UTC
+    expect(systemPrompt(new Date("2026-12-30T05:00:00Z"))).toContain("Today is Wednesday, 2026-12-30.");
+    vi.useFakeTimers({ now: new Date("2026-12-29T17:00:00Z"), toFake: ["Date"] });
+    const env = fake({ response: GOOD });
+    await post("windy city to Austin", env);
+    const [, input] = env.AI.run.mock.calls[0]!;
+    const system = (input as { messages: { role: string; content: string }[] }).messages[0]!;
+    expect(system.role).toBe("system");
+    expect(system.content).toContain("Today is Tuesday, 2026-12-29.");
+    expect(system.content).toMatch(/Never invent or fill in a month, weekday, window, hour or carrier .+ Leave those fields out completely\./);
+    expect(ANSWER_SCHEMA.required).toEqual(["origin", "dest"]);
+  });
+
+  it("names no clock times the model could copy", () => {
+    expect(systemPrompt(new Date())).not.toMatch(/\d\s*(?:AM|PM)|5[-–]9/i);
+  });
+
+  it.each([
+    ["from the mile high city to the big apple", {}],
+    ["from beantown to the windy city tomorrow", { weekday: 1, month: 12 }],
+    ["mile high city to the big apple at 6 am on Delta", { window: "early_morning", hour: 6, carrier: "DL" }],
+  ])("strips what a misbehaving model adds to: %s", async (text, said) => {
+    const places = { origin: "Denver", dest: "New York" };
+    const response = await post(text, fake({ response: { ...places, ...INVENTED } }));
+    expect(await response.json()).toEqual({ answer: { ...places, ...NOTHING, ...said } });
+  });
+
+  it("accepts an answer that leaves fields out", () => {
+    expect(cleanAnswer({ origin: "Chicago", dest: "Austin" })).toEqual({ ...EMPTY, origin: "Chicago", dest: "Austin" });
   });
 
   it.each([
@@ -156,10 +241,32 @@ describe("joining the helper's reading to our own", () => {
     expect(join("windy city to Austin", { weekday: 5 })).toBeNull();
   });
 
-  it("keeps our own day and time, and fills in only what we did not find", () => {
+  it("takes no weekday from the helper for a holiday or a question about the best day", () => {
+    for (const [text, flag] of [["windy city to Austin on Christmas", "exactDate"], ["best day to fly from the windy city to Austin", "asksWhen"]] as const) {
+      const result = merge(text, parser.parse(text), { ...EMPTY, origin: "Chicago", dest: "Austin", weekday: 5 }, parser);
+      expect(result, text).toMatchObject({ origin: { iata: "ORD" }, dest: { iata: "AUS" }, weekday: null, [flag]: true });
+    }
+  });
+
+  it("keeps our own day and time, and takes nothing the question does not mention", () => {
     const text = "windy city to Austin Friday evening";
     const result = merge(text, parser.parse(text), { ...EMPTY, origin: "Chicago", weekday: 2, month: 7, hour: 6, carrier: "UA" }, parser);
-    expect(result).toMatchObject({ weekday: 5, month: 7, hour: 18, window: "afternoon_evening", hourIsRepresentative: true, carrier: "UA", unresolved: [] });
+    expect(result).toMatchObject({ weekday: 5, month: null, hour: 18, window: "afternoon_evening", hourIsRepresentative: true, carrier: null, unresolved: [] });
+  });
+
+  it("fills in what the question mentions in words only the helper knows", () => {
+    const text = "windy city to Austin at dawn on jet blue";
+    const result = merge(text, parser.parse(text), { ...EMPTY, origin: "Chicago", window: "early_morning", hour: 6, month: 3, carrier: "B6" }, parser);
+    expect(result).toMatchObject({ window: "early_morning", hourIsRepresentative: true, month: null, carrier: "B6" });
+  });
+
+  it("adds no date, time or airline to nicknames, and only the date to 'tomorrow'", () => {
+    const labels = [airport("DEN", "Denver"), airport("LGA", "New York"), airport("BOS", "Boston"), airport("ORD", "Chicago")];
+    const clocked = createLocalParser(buildPlaceIndex(labels, ["ORD", "DEN", "LGA", "BOS"]), () => new Date(2026, 11, 29)); // a Tuesday
+    const read = (text: string, origin: string, dest: string) => merge(text, clocked.parse(text), { origin, dest, ...INVENTED }, clocked);
+    expect(read("from the mile high city to the big apple", "Denver", "New York")).toMatchObject({ origin: { iata: "DEN" }, dest: { iata: "LGA" }, ...NOTHING });
+    expect(read("where may I fly from the mile high city to the big apple", "Denver", "New York")).toMatchObject(NOTHING);
+    expect(read("from beantown to the windy city tomorrow", "Boston", "Chicago")).toMatchObject({ origin: { iata: "BOS" }, dest: { iata: "ORD" }, ...NOTHING, weekday: 3, month: 12, exactDate: true });
   });
 });
 

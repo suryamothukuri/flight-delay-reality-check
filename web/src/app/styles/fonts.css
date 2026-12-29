@@ -1,10 +1,9 @@
-/* Latin subsets only, served from our own files. */
+/* Latin subsets only, served from our own files. Anybody is used at its normal width, so only its weights are loaded. */
 @font-face {
   font-family: "Anybody";
   font-weight: 100 900;
-  font-stretch: 50% 150%;
   font-display: swap;
-  src: url("@fontsource-variable/anybody/files/anybody-latin-wdth-normal.woff2") format("woff2");
+  src: url("@fontsource-variable/anybody/files/anybody-latin-wght-normal.woff2") format("woff2");
 }
 @font-face {
   font-family: "B612";

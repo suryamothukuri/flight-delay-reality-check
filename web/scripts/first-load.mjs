@@ -9,7 +9,7 @@ const TARGET_KB = 400;
 const dist = resolve(dirname(fileURLToPath(import.meta.url)), "../dist");
 const manifest = JSON.parse(readFileSync(join(dist, ".vite/manifest.json"), "utf8"));
 
-const wanted = new Set(["index.html", "icon.svg"]);
+const wanted = new Set(["index.html", "favicon.svg"]);
 function follow(key) {
   const chunk = manifest[key];
   if (!chunk || wanted.has(chunk.file)) return;
@@ -22,7 +22,7 @@ follow("src/views/MapView.tsx"); // the default view
 // The hero is a srcset. The larger file is what a desktop with a sharp (2x) screen loads; other screens load less.
 const HERO = "wing-1900.avif", HERO_SMALL = "wing-950.avif";
 for (const [key, chunk] of Object.entries(manifest)) {
-  if (/(anybody-latin-wdth|b612-latin-(400|700)|b612-mono-latin-(400|700))-normal\.woff2$/.test(key) || key.endsWith(HERO)) wanted.add(chunk.file);
+  if (/(anybody-latin-wght|b612-latin-(400|700)|b612-mono-latin-(400|700))-normal\.woff2$/.test(key) || key.endsWith(HERO)) wanted.add(chunk.file);
 }
 ["data/site.json", "data/airports.json"].forEach((file) => wanted.add(file));
 

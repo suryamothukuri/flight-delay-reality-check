@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { contrastBehind, file, pct, rows, settled, sum, watch, whole } from "./helpers";
+import { clock12, contrastBehind, file, pct, rows, settled, watch, whole } from "./helpers";
 
 const WIDTHS = [1440, 1024, 768, 390];
 const css = (page: Page, selector: string, name: string) => page.locator(selector).first().evaluate((element, key) => getComputedStyle(element).getPropertyValue(key), name);
@@ -18,15 +18,15 @@ test("the map draws white land on blue, and the chosen route in its own color in
   const arc = page.locator(".arc.picked");
   await expect(arc).toHaveCount(1);
   const [casing, line] = [arc.locator(".casing"), arc.locator("path").last()];
-  await expect(line).toHaveAttribute("stroke", "#ec9a86"); // 16.3% is in the 12–18% step
+  await expect(line).toHaveAttribute("stroke", "#f29a85"); // 16.3% is in the 16–20% step
   expect(await casing.evaluate((path) => getComputedStyle(path).stroke)).toBe("rgb(255, 255, 255)");
   expect(Number(await casing.getAttribute("stroke-width")) - Number(await line.getAttribute("stroke-width"))).toBeCloseTo(8); // 4 px each side
   await expect(page.locator(".casing")).toHaveCount(1);
   // Pale lines, and only those, carry a navy edge.
   const edges = await page.locator(".arc").evaluateAll((arcs) => arcs.map((item) => [item.querySelector(".edge") !== null, item.lastElementChild!.getAttribute("stroke")]));
-  for (const [edged, color] of edges) expect(edged, String(color)).toBe(["#f5bfae", "#ec9a86"].includes(String(color)));
-  // All five insets are framed: Alaska, Hawaii, Puerto Rico, Guam and American Samoa.
-  expect((await page.locator(".inset").getAttribute("d"))!.match(/M/g)).toHaveLength(5);
+  for (const [edged, color] of edges) expect(edged, String(color)).toBe(["#fdd3c7", "#f8b7a5", "#f29a85", "#e87a65"].includes(String(color)));
+  // Alaska, Hawaii and Puerto Rico are framed. Guam and American Samoa are not: Indianapolis has no flights there.
+  expect((await page.locator(".inset").getAttribute("d"))!.match(/M/g)).toHaveLength(3);
   // Muted labels stay full strength.
   expect(await css(page, ".code-label.dim", "opacity")).toBe("1");
 });
@@ -87,11 +87,12 @@ test("the map card agrees with the headline rate", async ({ page }) => {
   }
 });
 
-test("fair ranking opens on the matched gap and always offers the switch", async ({ page }) => {
+test("fair ranking opens on the route searched for, and always offers the switch", async ({ page }) => {
   await page.goto("/?origin=IND&dest=EWR&view=ranking");
   await settled(page);
   const choice = page.getByRole("group", { name: "Comparison" });
-  await expect(choice.getByRole("radio", { name: "Matched gap" })).toBeChecked();
+  await expect(choice.getByRole("radio", { name: "On IND–EWR" })).toBeChecked();
+  await choice.getByText("Matched gap").click();
   await expect(page.locator(".gap-row.here")).toHaveCount(2);
   for (const carrier of ["UA", "NK"]) await expect(page.locator(".gap-row.here", { hasText: carrier })).toContainText("Flies IND–EWR");
   await choice.getByText("On IND–EWR").click();
@@ -102,7 +103,7 @@ test("fair ranking opens on the matched gap and always offers the switch", async
   await expect(page.locator("button.rate-row")).toHaveCount(here.length);
   for (const [i, row] of here.entries()) {
     const shown = page.locator("button.rate-row").nth(i);
-    await expect(shown).toContainText(`n = ${whole(Number(row.n))} flights`);
+    await expect(shown).toContainText(`${whole(Number(row.completed_n))} completed flights`);
     await expect(shown.locator(".figure")).toHaveText(pct(Number(row.delayed_15_n) / Number(row.completed_n)));
     await expect(shown).toContainText(pct(Number(national.get(row.carrier)!.delay_15_rate)));
   }
@@ -115,6 +116,7 @@ test("fair ranking opens on the matched gap and always offers the switch", async
 test("the reference lines are clear, and stronger than the grid", async ({ page }) => {
   await page.goto("/?origin=IND&dest=EWR&view=ranking");
   await settled(page);
+  await page.getByText("Matched gap", { exact: true }).click();
   const band = await css(page, "#view", "background-color");
   const side = (selector: string, pseudo?: string) => page.locator(selector).first().evaluate((element, which) => {
     const style = getComputedStyle(element, which);
@@ -240,6 +242,7 @@ test("the hourly chart says which hours it leaves out, and when one of them is h
 test("every leg card matches the export, and notes follow the data", async ({ page }) => {
   const { chains } = file("domino_chains.json");
   const labels = rows(file("airports.json").airport_labels);
+  const city = (code: string) => `${labels.find((row) => row.iata === code || row.aliases === code)!.municipality} (${code})`;
   await page.goto("/?view=domino&origin=ORD");
   await settled(page);
   let count = 0;
@@ -253,13 +256,13 @@ test("every leg card matches the export, and notes follow the data", async ({ pa
     expect(await button.textContent().then((text) => text!.includes("regional airline")), chain.id).toBe(["QX", "OO", "PT"].includes(chain.operating_carrier));
     const old = labels.filter((row) => row.aliases && chain.legs.some((leg: { origin: string; dest: string }) => [leg.origin, leg.dest].includes(String(row.aliases))));
     await expect(page.locator(".code-note")).toHaveCount(old.length);
-    for (const row of old) await expect(page.locator(".code-note")).toContainText(`Its code became ${row.iata} on August 1, 2026`);
+    for (const row of old) await expect(page.locator(".code-note")).toContainText(`Its code became ${row.iata} on August 18, 2026`);
     for (const [j, leg] of chain.legs.entries()) {
       count += 1;
       await page.locator(".legs button").nth(j).click();
       const card = page.locator(".leg-card");
-      await expect(card).toContainText(`Leg ${leg.leg}, ${leg.origin} to ${leg.dest}`);
-      await expect(card).toContainText(new RegExp(`Scheduled ${leg.crs_dep}.*Actual ${leg.actual_dep}.*Scheduled ${leg.crs_arr}.*Actual ${leg.actual_arr}`));
+      await expect(card).toContainText(`Leg ${leg.leg}, ${city(leg.origin)} to ${city(leg.dest)}`);
+      await expect(card).toContainText(new RegExp(["Scheduled", leg.crs_dep, "Actual", leg.actual_dep, "Scheduled", leg.crs_arr, "Actual", leg.actual_arr].map((part, k) => (k % 2 ? clock12(part) : part)).join(".*")));
       const before = chain.legs[j - 1]?.arr_delay;
       if (j === 0) await expect(card.locator(".blamed")).toContainText("First flight of the day");
       else {
@@ -272,6 +275,7 @@ test("every leg card matches the export, and notes follow the data", async ({ pa
       const over = [clock(leg.crs_dep) + leg.dep_delay, clock(leg.crs_arr) + leg.arr_delay].filter((minutes) => minutes >= 1440).length;
       expect((await card.textContent())!.match(/next day/g)?.length ?? 0, `${chain.id} leg ${leg.leg}`).toBe(over);
       await expect(card).not.toContainText(/-\d/);
+      expect(await page.locator(".chain").textContent(), "a 24-hour time").not.toMatch(/\d:\d\d(?! [AP]M)/);
     }
   }
   expect(count).toBe(36);
@@ -319,33 +323,3 @@ for (const width of [1920, ...WIDTHS, 320]) {
     }
   });
 }
-
-test("the plain-English summary repeats the page's own numbers", async ({ page }) => {
-  const words = page.locator(".summary");
-  for (const [from, to] of [["IND", "EWR"], ["ORD", "AUS"], ["SLC", null]] as const) {
-    await page.goto(`/?origin=${from}${to ? `&dest=${to}` : ""}`);
-    await settled(page);
-    for (const rate of await page.locator(".glance .readouts .figure").allTextContents()) await expect(words).toContainText(`(${rate})`);
-    const route = file(`routes/${from}.json`);
-    const dest = to && rows(route.destinations).find((row) => row.iata === to)!.dest_id;
-    const n = sum(rows(route.carriers).filter((row) => !dest || row.dest_id === dest), "n");
-    await expect(words).toContainText(`Based on ${whole(n)} past nonstop flights only, Jan 2025–Oct 2026, not today's weather or connections.`);
-    const shares = await page.locator(".causes-key b").allTextContents();
-    await expect(words).toContainText(`with ${shares.sort((a, b) => parseFloat(b) - parseFloat(a))[0]} of delay minutes`);
-  }
-  await page.goto("/?origin=IND&dest=EWR&day=3");
-  await settled(page);
-  await expect(words).toContainText(`on Wednesdays (${await page.locator(".trip .figure").textContent()})`);
-  await expect(words).toContainText("Ordinary weather is counted in air traffic.");
-  await page.goto("/?origin=ORD&dest=AUS&month=7&day=5&window=afternoon_evening&hour=18");
-  await settled(page);
-  for (const rate of await page.locator(".trip .figure").allTextContents()) await expect(words).toContainText(rate);
-  await expect(words).toContainText("with a 6 PM departure and July linked to higher odds than on a typical flight");
-  await page.goto("/?origin=AUS&dest=SDF");
-  await settled(page);
-  await expect(words).toContainText("Only 7 flights are on record from Austin to Louisville, too few to say");
-  await expect(words).not.toContainText("%");
-  await page.goto("/");
-  await settled(page);
-  await expect(words).toHaveCount(0);
-});

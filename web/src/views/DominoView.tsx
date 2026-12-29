@@ -9,14 +9,14 @@ import { useFile } from "../exports/store";
 import { records } from "../exports/table";
 import type { AirportLabel, Chain, HourPoint, Leg } from "../exports/types";
 import { count, inWords, minutes, percent } from "../lib/format";
-import { hourLabel, monthName, shortMonth } from "../lib/time";
+import { clockLabel, hourLabel, monthName, shortMonth } from "../lib/time";
 import { DataTable } from "../ui/DataTable";
 import { Figure } from "../ui/Figure";
 import { Segmented } from "../ui/Segmented";
 import { Status } from "../ui/Status";
 import { useWidth } from "../ui/useWidth";
 import { groupBy } from "../lib/groupBy";
-import { axisTicks, blamedWords, delayWords, inChart, isRegional, nextDay, oldCodes, overnight, peakLabels, tiedPeaks } from "./dominoData";
+import { axisTicks, blamedWords, chainNote, cityFinder, delayWords, inChart, isRegional, nextDay, oldCodes, openingChain, overnight, peakLabels, tiedPeaks } from "./dominoData";
 
 type Metric = "avg_late_aircraft_delay" | "late_aircraft_min_share" | "delay_15_rate";
 const METRICS: { value: Metric; label: string; title: string }[] = [
@@ -131,12 +131,12 @@ function Curve({ points, compare, metric, name, title }: { points: HourPoint[]; 
 }
 
 /** One leg's planned and actual times, the turn before it, and the minutes blamed on the inbound plane. */
-function LegCard({ leg, before }: { leg: Leg; before: Leg | undefined }) {
+function LegCard({ leg, before, city }: { leg: Leg; before: Leg | undefined; city: (code: string) => string }) {
   const late = nextDay(leg);
-  const time = (field: keyof ReturnType<typeof nextDay>) => <><b className="mono">{leg[field]}</b>{late[field] && <> <small className="keep">next day</small></>}</>;
+  const time = (field: keyof ReturnType<typeof nextDay>) => <><b className="keep">{clockLabel(leg[field])}</b>{late[field] && <> <small className="keep">next day</small></>}</>;
   return (
     <section className="leg-card" aria-live="polite" aria-label={`Leg ${leg.leg}`}>
-      <h3>Leg {leg.leg}, {leg.origin} to {leg.dest}</h3>
+      <h3>Leg {leg.leg}, {city(leg.origin)} ({leg.origin}) to {city(leg.dest)} ({leg.dest})</h3>
       <dl>
         <div>
           <dt>Departure</dt>
@@ -161,8 +161,10 @@ function LegCard({ leg, before }: { leg: Leg; before: Leg | undefined }) {
   );
 }
 
-function AircraftDay({ chains, names, labels }: { chains: Chain[]; names: Record<string, string>; labels: AirportLabel[] }) {
-  const [id, setId] = useState(chains[0]!.id);
+function AircraftDay({ chains, names, labels, hub, dest }: { chains: Chain[]; names: Record<string, string>; labels: AirportLabel[] } & Pick<ViewProps, "hub" | "dest">) {
+  const codesOf = (place: { iata: string; aliases: string | string[] } | null) => (place ? [place.iata, ...[place.aliases].flat().flatMap((codes) => codes.split(",")).filter(Boolean)] : []);
+  const city = cityFinder(labels);
+  const [id, setId] = useState(() => openingChain(chains, codesOf(hub), codesOf(dest)).id);
   // The second flight is the first that can inherit a delay.
   const [legNumber, setLegNumber] = useState(2);
   const chain = chains.find((item) => item.id === id) ?? chains[0]!;
@@ -191,6 +193,8 @@ function AircraftDay({ chains, names, labels }: { chains: Chain[]; names: Record
       ))}
     </div>
   );
+  const searched = [hub, dest].flatMap((place) => (place ? [{ codes: codesOf(place), label: `${place.municipality} (${place.iata})` }] : []));
+  const note = chainNote(chains, chain, searched, city);
   return (
     <section className="aircraft-day">
       <img src={dusk} alt="" loading="lazy" />
@@ -204,6 +208,7 @@ function AircraftDay({ chains, names, labels }: { chains: Chain[]; names: Record
           <p className="chain-title">
             <b>{names[chain.operating_carrier]}</b>{isRegional(chain.operating_carrier) && ", a regional airline"}, on a {chain.weekday} in {when}
           </p>
+          {note && <p className="chain-note">{note}</p>}
           <ol className="legs">
             {chain.legs.map((item) => {
               const inherited = Math.min(item.late_aircraft_delay, Math.max(0, item.arr_delay));
@@ -220,7 +225,8 @@ function AircraftDay({ chains, names, labels }: { chains: Chain[]; names: Record
                     </span>
                     <span className="leg-route">
                       <b className="mono">{item.origin}–<wbr />{item.dest}</b>
-                      <small>Leg {item.leg}, <span className="mono">{item.crs_dep}</span></small>
+                      <small className="leg-cities">{city(item.origin)} to {city(item.dest)}</small>
+                      <small>Leg {item.leg}, <span className="keep">{clockLabel(item.crs_dep)}</span></small>
                     </span>
                   </button>
                 </li>
@@ -231,20 +237,20 @@ function AircraftDay({ chains, names, labels }: { chains: Chain[]; names: Record
             <li><i style={{ background: "var(--cause-late-aircraft)" }} aria-hidden="true" />Late inbound aircraft</li>
             <li><i style={{ background: "#a9a5c4" }} aria-hidden="true" />Other arrival delay, minutes</li>
           </ul>
-          <LegCard leg={leg} before={before(leg)} />
+          <LegCard leg={leg} before={before(leg)} city={city} />
           {oldCodes(chain.legs, labels).map(({ code, now, city }) => (
-            <p key={code} className="note code-note"><b>{code}</b> is the {city} airport. Its code became <b>{now}</b> on August 1, 2026.</p>
+            <p key={code} className="note code-note"><b>{code}</b> is the {city} airport. Its code became <b>{now}</b> on August 18, 2026.</p>
           ))}
           <DataTable
             caption={`Every leg, ${names[chain.operating_carrier]}, ${when}`}
             columns={["Leg", "Scheduled departure", "Actual departure", "Scheduled arrival", "Actual arrival", "Arrived", "Planned turn", "Actual turn", "Late inbound aircraft"]}
             rows={chain.legs.map((item) => {
               const late = nextDay(item);
-              const time = (field: keyof typeof late) => `${item[field]}${late[field] ? " next day" : ""}`;
+              const time = (field: keyof typeof late) => `${clockLabel(item[field])}${late[field] ? " next day" : ""}`;
               return {
                 key: String(item.leg),
                 cells: [
-                  `${item.leg}, ${item.origin}–${item.dest}`, time("crs_dep"), time("actual_dep"), time("crs_arr"), time("actual_arr"), delayWords(item.arr_delay),
+                  `${item.leg}, ${city(item.origin)} (${item.origin}) to ${city(item.dest)} (${item.dest})`, time("crs_dep"), time("actual_dep"), time("crs_arr"), time("actual_arr"), delayWords(item.arr_delay),
                   item.sched_ground_minutes_before === null ? "none" : `${item.sched_ground_minutes_before} min`,
                   item.ground_minutes_before === null ? "none" : `${item.ground_minutes_before} min`, blamedWords(item, before(item)),
                 ],
@@ -264,7 +270,7 @@ function AircraftDay({ chains, names, labels }: { chains: Chain[]; names: Record
   );
 }
 
-export default function DominoView({ airports, hub }: ViewProps) {
+export default function DominoView({ airports, hub, dest }: ViewProps) {
   const file = useFile("domino_chains.json");
   const [metric, setMetric] = useState<Metric>("avg_late_aircraft_delay");
   const [chosen, setChosen] = useState<{ code: string; hub: string | null } | null>(null);
@@ -310,7 +316,7 @@ export default function DominoView({ airports, hub }: ViewProps) {
           />
         </div>
       </div>
-      <AircraftDay chains={file.data.chains} names={airports.metadata.carrier_names} labels={records(airports.airport_labels)} />
+      <AircraftDay key={`${hub?.iata} ${dest?.iata}`} chains={file.data.chains} names={airports.metadata.carrier_names} labels={records(airports.airport_labels)} hub={hub} dest={dest} />
     </div>
   );
 }

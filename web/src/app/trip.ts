@@ -52,15 +52,9 @@ export function carriersOn(route: RouteFile, destId: number | null): { carrier: 
   return [...flights].map(([carrier, n]) => ({ carrier, n })).sort((a, b) => b.n - a.n);
 }
 
-/**
- * The airline an estimate uses: the one asked for if it flies the route, otherwise the busiest there.
- * `missing` names an airline that was asked for but does not fly the route.
- */
-export function carrierFor(route: RouteFile, destId: number, wanted: string | null): { carrier: string | null; missing: string | null } {
-  const flown = carriersOn(route, destId);
-  if (wanted !== null && flown.some((row) => row.carrier === wanted)) return { carrier: wanted, missing: null };
-  return { carrier: flown[0]?.carrier ?? null, missing: wanted };
-}
+/** The airline asked for, if it flies the route. Otherwise null, which the model counts as an average airline. */
+export const carrierOn = (route: RouteFile, destId: number, wanted: string | null): string | null =>
+  carriersOn(route, destId).some((row) => row.carrier === wanted) ? wanted : null;
 
 /** Whether a link names the same airport as both ends, by its current code or an older one. */
 export const sameEnds = (hub: Hub, url: UrlState) => url.dest !== null && (url.dest === hub.iata || hub.aliases.includes(url.dest));

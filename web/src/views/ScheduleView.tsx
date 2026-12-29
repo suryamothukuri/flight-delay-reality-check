@@ -10,7 +10,7 @@ import { DataTable } from "../ui/DataTable";
 import { Segmented } from "../ui/Segmented";
 import { Status } from "../ui/Status";
 import "./schedule.css";
-import { looksOff, minuteRange, spanFrom, yearToYear, type Span } from "./scheduleData";
+import { looksOff, minuteRange, paddingAnswer, spanFrom, yearToYear, type Span } from "./scheduleData";
 
 /** The largest schedule increases among busy routes, found in the Phase 1 audit. */
 const NOTABLE = ["HPN-ORD", "OKC-ORD", "GSP-CLT", "PHL-DFW", "PIT-PHL"];
@@ -83,17 +83,25 @@ export default function ScheduleView({ airports, hub, dest, go, open }: ViewProp
       </span>
     );
   const same = subject === "routes" ? "Same airline and month" : "Same route and month";
+  const answers = rows.map((row) => ({ name: subject === "routes" ? row.code : row.name, sched: row.sched, actual: row.actual }));
+  const mine = subject === "routes" && dest ? answers.find((_, i) => rows[i]!.key === `${hub?.iata}-${dest.iata}`) : undefined;
+  const answer = paddingAnswer(answers, subject, matched, mine);
   const absent = subject === "routes" && hub && dest && !chosen.some(isDest);
   const frontier = records(file.data.carriers).find((row) => row.carrier === "F9");
   return (
     <div className="view-body">
       <div className="view-head">
-        <h2>{subject === "airlines" ? "Did airlines pad their schedules?" : hub ? `Schedule changes from ${hub.iata}` : "Where schedules grew more than flights did"}</h2>
+        <h2>
+          {subject === "airlines" ? "Did airlines pad their schedules?"
+            : mine ? `Did airlines pad ${hub!.municipality} to ${dest!.municipality}?`
+              : hub ? `Did airlines pad flights from ${hub.municipality}?` : "Where schedules grew more than flights did"}
+        </h2>
         <div className="controls">
           <Segmented label="Subject" options={[{ value: "routes", label: "Routes" }, { value: "airlines", label: "Airlines" }]} value={subject} onChange={setSubject} />
           <Segmented label="Comparison" options={[{ value: "raw", label: "All flights" }, { value: "matched", label: same }]} value={basis} onChange={setBasis} />
         </div>
       </div>
+      {answer && <p className="lede answer">{answer}</p>}
       <ul className="legend marks">
         <li><i className="mark sched" aria-hidden="true" />Scheduled time</li>
         <li><i className="mark actual" aria-hidden="true" />Actual time</li>

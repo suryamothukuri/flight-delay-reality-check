@@ -11,6 +11,34 @@ export const sum = (list: Row[], name: string) => list.reduce((total, row) => to
 export const pct = (value: number, digits = 1) => `${(value * 100).toFixed(digits)}%`;
 export const whole = (value: number) => value.toLocaleString("en-US");
 
+/** Whether an airport is drawn in one of the map's moved boxes. */
+export const isMoved = (region: string) => /^US-(AK|HI)$/.test(region) || !region.startsWith("US-");
+/** Lines the map should draw from an airport: none to or from a moved box, except from Honolulu and San Juan. */
+export function linesFrom(iata: string) {
+  const regions = new Map(rows(file("airports.json").airport_labels).map((row) => [row.airport_id, String(row.region)]));
+  const { airport_id: id } = file("airports.json").airports.find((row: Row) => row.iata === iata);
+  const dests = rows(file(`routes/${iata}.json`).destinations);
+  return ["HNL", "SJU"].includes(iata) ? dests.length : isMoved(regions.get(id)!) ? 0 : dests.filter((row) => !isMoved(regions.get(row.dest_id)!)).length;
+}
+
+/** "21:23" to "9:23 PM", worked out here rather than with the site's code. */
+export const clock12 = (time: string) => {
+  const [hour, minute] = time.split(":");
+  return `${Number(hour) % 12 || 12}:${minute} ${Number(hour) < 12 ? "AM" : "PM"}`;
+};
+
+/** A trip's chance from the exported table alone. Features left out count as the average flight. */
+export function modelChance(target: string, choices: Row, distance: number) {
+  const risk = file("model_eval.json").risk_breakdown;
+  const scale = risk.targets[target];
+  const table = rows(risk.contributions);
+  let total = scale.intercept + (scale.distance_log_odds * (distance - scale.distance_mean)) / scale.distance_scale;
+  for (const [feature, value] of Object.entries(choices)) {
+    total += Number(table.find((row) => row.target === target && row.feature === feature && String(row.value) === String(value))!.log_odds);
+  }
+  return 1 / (1 + Math.exp(-total));
+}
+
 /** Collects console errors, page errors, failed requests and requests to other hosts. */
 export function watch(page: Page) {
   const problems: string[] = [];
@@ -65,3 +93,15 @@ export async function contrastBehind(page: Page, texts: string[], hide: string):
     return Object.entries(worst);
   }, [shot, lines] as const);
 }
+
+/** Pixels between the line under the search box, the note (if any), the title, what follows it and the card. Below 0 is an overlap. */
+export const headerGaps = (page: Page) => page.evaluate(() => {
+  const box = (selector: string) => document.querySelector(selector)?.getBoundingClientRect();
+  const [scope, note, title, facts, card] = [".scope-line", ".hero .search-note", ".hero h1", ".hero h1 + p", ".card"].map(box);
+  return {
+    aboveNote: note ? note.top - scope!.bottom : null,
+    aboveTitle: title!.top - (note ?? scope)!.bottom,
+    belowTitle: (facts ?? card)!.top - title!.bottom,
+    aboveCard: card!.top - (facts ?? title)!.bottom,
+  };
+});

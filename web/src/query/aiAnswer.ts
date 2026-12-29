@@ -37,7 +37,8 @@ export const ANSWER_SCHEMA = {
     hour: orNull({ type: "integer" }),
     carrier: orNull({ type: "string", enum: CARRIER_IDS }),
   },
-  required: ["origin", "dest", "weekday", "month", "window", "hour", "carrier"],
+  // The rest may be left out, so the model never has to fill in a date or an airline nobody mentioned.
+  required: ["origin", "dest"],
 };
 
 /** Dates such as 2026-07-04 and 7/4/2026, which would otherwise look like long numbers. */

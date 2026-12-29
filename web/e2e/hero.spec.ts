@@ -1,15 +1,16 @@
 import { expect, test } from "@playwright/test";
 import { contrastBehind, settled } from "./helpers";
 
-const TEXTS = [".hero h1", ".hero p", ".top > .link", ".wordmark"];
+const TEXTS = [".hero h1", ".hero p", ".top > .link", ".wordmark", ".scope-line"];
 const HIDE = ".top, .top *, .hero, .hero *";
 
 // Short, long and very long titles, so that text reaches every part of the photo.
-const PAGES = ["/", "/?origin=IND&dest=EWR", "/?origin=DFW&dest=XNA", "/?origin=PBI", "/?origin=CVG&dest=AVP"];
+const PAGES = ["/", "/?origin=IND&dest=EWR", "/?origin=DFW&dest=XNA", "/?origin=PBI", "/?origin=CVG&dest=AVP", "/?origin=SEA&state=AK", "/?origin=IND&state=HI", "/?origin=IND&state=MP"];
 
-for (const width of [1920, 1440, 1024, 768, 390, 320]) {
-  test(`white text over the hero photo keeps 4.5:1 contrast at ${width}px`, async ({ page }) => {
-    await page.setViewportSize({ width, height: 900 });
+// The two short windows use the compact layout.
+for (const [width, height] of [[1920, 900], [1440, 900], [1440, 780], [1280, 720], [1024, 900], [768, 900], [390, 900], [320, 900]] as const) {
+  test(`white text over the hero photo keeps 4.5:1 contrast at ${width} × ${height}`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
     for (const url of PAGES) {
       await page.goto(url);
       await settled(page);

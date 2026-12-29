@@ -20,6 +20,9 @@
 .hub-dot { fill: #ffffff; stroke: var(--navy); stroke-width: 3.5; }
 svg .code-label { font: 700 12px var(--mono); fill: var(--navy); paint-order: stroke; stroke: #ffffff; stroke-width: 3px; stroke-linejoin: round; pointer-events: none; }
 svg .code-label.dim { font-weight: 400; }
+/* Names of the moved boxes. The sky-colored edge keeps them clear of Honolulu's lines. */
+svg .inset-label { font: 400 12px var(--sans); fill: var(--navy); paint-order: stroke; stroke: var(--sky); stroke-width: 3px; stroke-linejoin: round; pointer-events: none; }
+.map-caption { font-size: 15px; line-height: 1.4; }
 .pill { pointer-events: none; }
 .pill rect { fill: var(--navy); }
 svg .pill text { font: 700 12px var(--mono); fill: #ffffff; }
@@ -39,6 +42,11 @@ svg .pill text { font: 700 12px var(--mono); fill: #ffffff; }
 .map-list li button:focus-visible { outline-offset: -3px; }
 .map-list li button > span:nth-child(2) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .map-list li button > span:last-child { text-align: end; }
+.map-list .yours button { box-shadow: inset 3px 0 var(--navy); }
+/* The city and "Your route" each get a line, so neither is cut. All rows grow alike, so scrolling still stops on whole rows. */
+.map-list ol:has(.yours) { --row: 40px; }
+.map-list .yours small { display: block; font-size: 13px; line-height: 1.15; }
+.map-list .yours button > span:nth-child(2) { line-height: 1.2; }
 .mini { height: 9px; border-radius: 5px; background: #e6edf4; overflow: hidden; }
 .mini i { display: block; height: 100%; border-radius: 5px; }
 /* Under the map, beside the taller list. */
@@ -60,4 +68,7 @@ svg .pill text { font: 700 12px var(--mono); fill: #ffffff; }
   .map-headline .figure { font-size: 32px; }
   .map-list { padding: 20px 16px 16px; }
   .map-list li button { grid-template-columns: 38px minmax(0, 1fr) 72px 50px; }
+}
+@media (max-width: 389px) {
+  .map-list li.yours button { grid-template-columns: 38px minmax(0, 1fr) 16px 50px; }
 }

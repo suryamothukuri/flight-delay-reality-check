@@ -36,6 +36,28 @@ test("every page carries the security headers", async ({ request }) => {
   }
 });
 
+test("the tab icon is our own file and draws under the content security policy", async ({ page, request }) => {
+  const problems: string[] = [];
+  await page.addInitScript(() => document.addEventListener("securitypolicyviolation", (event) => console.error(`CSP ${event.violatedDirective} ${event.blockedURI}`)));
+  page.on("console", (message) => message.type() === "error" && problems.push(message.text()));
+  await page.goto("/");
+  const links = await page.locator("link[rel~=icon], link[rel=apple-touch-icon], link[rel=manifest]").evaluateAll((list) => list.map((link) => link.getAttribute("href")));
+  expect(links).toEqual(["/favicon.svg"]);
+  expect((await request.get("/favicon.svg")).headers()["content-type"]).toContain("image/svg+xml");
+  // Headless Chrome does not always ask for a tab icon, so load it as an image, which the same rule (img-src) covers.
+  const width = await page.evaluate(async () => {
+    const image = new Image();
+    image.src = "/favicon.svg";
+    await image.decode();
+    return image.naturalWidth;
+  });
+  expect(width).toBeGreaterThan(0);
+  // The header draws the same plane from the page itself, so it needs no request.
+  const plane = await page.locator(".wordmark svg path").getAttribute("d");
+  expect(await (await request.get("/favicon.svg")).text()).toContain(plane!);
+  expect(problems).toEqual([]);
+});
+
 for (const view of ["map", "ranking", "domino", "timing", "schedule", "risk"]) {
   test(`${view} works under the content security policy`, async ({ page }) => {
     const problems: string[] = [];

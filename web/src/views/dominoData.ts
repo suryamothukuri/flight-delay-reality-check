@@ -1,4 +1,4 @@
-import type { AirportLabel, HourPoint, Leg } from "../exports/types";
+import type { AirportLabel, Chain, HourPoint, Leg } from "../exports/types";
 import { CARRIERS } from "../lib/carriers";
 
 /**
@@ -11,6 +11,30 @@ export function axisTicks(highest: number): number[] {
   const step = [1, 2, 5, 10].map((size) => size * unit).find((size) => goal / size <= 5)!;
   const steps = Math.ceil(goal / step - 1e-9);
   return Array.from({ length: steps + 1 }, (_, i) => Number((i * step).toPrecision(6)));
+}
+
+/** Finds an airport by its current code, or by one it no longer uses. */
+export function cityFinder(labels: readonly AirportLabel[]) {
+  const cities = new Map(labels.flatMap((label) => [label.iata, ...label.aliases.split(",").filter(Boolean)].map((code) => [code, label.municipality])));
+  return (code: string) => cities.get(code) ?? code;
+}
+
+/** Whether one of an airport's codes, old ones included, is on this aircraft's day. */
+const visits = (chain: Pick<Chain, "legs">, codes: readonly string[]) => chain.legs.some((leg) => codes.includes(leg.origin) || codes.includes(leg.dest));
+
+/** The example day to open on: one that visits the starting airport, or else the destination, or else the first. */
+export function openingChain<Day extends Pick<Chain, "legs">>(chains: readonly Day[], origin: readonly string[], dest: readonly string[]): Day {
+  return chains.find((chain) => visits(chain, origin)) ?? chains.find((chain) => visits(chain, dest)) ?? chains[0]!;
+}
+
+/** How the day shown relates to the airports searched for. Empty when none were. */
+export function chainNote(chains: readonly Pick<Chain, "legs">[], shown: Pick<Chain, "legs">, searched: readonly { codes: string[]; label: string }[], city: (code: string) => string): string {
+  if (!searched.length) return "";
+  const on = searched.filter(({ codes }) => visits(shown, codes));
+  if (on.length) return `This aircraft stopped at ${on.map((item) => item.label).join(" and ")} that day.`;
+  const start = shown.legs[0]!.origin;
+  const none = !chains.some((chain) => searched.some(({ codes }) => visits(chain, codes)));
+  return `${none ? `None of our ${chains.length} example days visits` : "This example day does not visit"} ${searched.map((item) => item.label).join(" or ")}. This example shows an aircraft that started in ${city(start)} (${start}).`;
 }
 
 const clock = (time: string) => Number(time.slice(0, 2)) * 60 + Number(time.slice(3));
